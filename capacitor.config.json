@@ -1,0 +1,10 @@
+{
+  "appId": "com.nodehaxball.client",
+  "appName": "Node Haxball Client",
+  "webDir": "dist",
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "css"
+    }
+  }
+}

@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
+import { t, useT } from "../i18n/index.js";
 
 export default function NumericInput({title, min, max, value, defaultValue, onChange}) {
+  useT();
     // Keep local string state to allow for intermediate empty/partial states without snapping
     const [localValue, setLocalValue] = useState(value.toString());
 
@@ -65,7 +67,7 @@ export default function NumericInput({title, min, max, value, defaultValue, onCh
             />
             {(
                 <a onClick={handleRestart} style={{ marginLeft: '10px', cursor: (value !== defaultValue ? 'pointer' : "not-allowed"), fontSize: '12px', color: '#888' }}>
-                Reset
+                {t("Reset")}
                 </a>
             )}
         </div>

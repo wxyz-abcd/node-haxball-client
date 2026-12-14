@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
+import { t, useT } from "../../../i18n/index.js";
 
 export default function GameStateGUI({ roomRef }) {
+  useT();
   const [roomScore, setRoomScore] = useState({ red: 0, blue: 0 });
   const [timeWarn, setTimeWarn] = useState(false);
   const [overtime, setOvertime] = useState(false);
@@ -67,7 +69,7 @@ export default function GameStateGUI({ roomRef }) {
       </div>
       <div className="fps-limit-fix" />
       <div ref={timerView} className={`game-timer-view`}>
-        <span className={`overtime ${overtime ? 'on' : ''}`}>OVERTIME!</span>
+        <span className={`overtime ${overtime ? 'on' : ''}`}>{t("OVERTIME!")}</span>
         <span className="digit" data-value={m1}>{m1}</span>
         <span className="digit" data-value={m2}>{m2}</span>
         <span className="null" data-value=":">:</span>

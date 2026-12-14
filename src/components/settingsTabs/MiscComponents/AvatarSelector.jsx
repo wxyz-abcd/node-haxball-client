@@ -1,6 +1,8 @@
 import React, { useState } from "react";
+import { t, useT } from "../../../i18n/index.js";
 
 export default function AvatarSelector({ onSelect, selected }) {
+  useT();
   const [avatarUrl, setAvatarUrl] = useState(selected);
 
     const handleFileChange = (event) => {
@@ -30,7 +32,7 @@ export default function AvatarSelector({ onSelect, selected }) {
   return (
     <div className="label-input" style={{ flexDirection: "column", gap: "8px", padding: "8px" }}>
       {/* 1. Header label element */}
-      <label style={{ fontWeight: "bold" }}>Avatar Selector</label>
+      <label style={{ fontWeight: "bold" }}>{t("Avatar")}</label>
 
       {/* 2. Current selected image preview element */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "50px" }}>
@@ -47,7 +49,7 @@ export default function AvatarSelector({ onSelect, selected }) {
             }}
           />
         ) : (
-          <span style={{ color: "var(--text-secondary)", fontSize: "12px" }}>No avatar selected</span>
+          <span style={{ color: "var(--text-secondary)", fontSize: "12px" }}>{t("No avatar selected")}</span>
         )}
       </div>
 
@@ -55,7 +57,7 @@ export default function AvatarSelector({ onSelect, selected }) {
       <div className="row" style={{ width: "100%", gap: "6px" }}>
         <div className="file-btn" style={{ flex: 1 }}>
           <label htmlFor="avatar-file-input">
-            {avatarUrl ? "Change Image" : "Select Image"}
+            {avatarUrl ? t("Change image") : t("Select image")}
           </label>
           <input
             id="avatar-file-input"
@@ -71,7 +73,7 @@ export default function AvatarSelector({ onSelect, selected }) {
             onClick={handleClear}
             style={{ backgroundColor: "var(--btn-danger)", flex: "0 0 auto" }}
           >
-            Clear
+            {t("Clear")}
           </button>
         )}
       </div>

@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { useTheme } from '../../themes/ThemeContext.jsx';
 import {
   VARIABLE_GROUPS,
@@ -8,6 +8,8 @@ import {
   composeColor,
 } from '../../themes/themeUtils.js';
 import { usePlayerData } from '../../hooks/usePlayerData.jsx';
+import { nextDefaultThemeName, themeExportFileName } from '../../themes/themeIds.js';
+import { t, useT } from "../../i18n/index.js";
 
 function ColorAlphaControl({ value, onChange }) {
   const parsed = parseColor(value) || { r: 0, g: 0, b: 0, a: 1 };
@@ -80,7 +82,8 @@ function computeInitialCustomDerived(vars) {
  * - Theme creator/editor with color pickers
  * - Import / Export functionality
  */
-export default function ThemeContent() {
+export default function ThemeContent({ setUnsavedGuard }) {
+  useT();
   const {
     activeThemeId,
     switchTheme,
@@ -100,8 +103,19 @@ export default function ThemeContent() {
   const [editVars, setEditVars] = useState({});
   const [editId, setEditId] = useState(null); // null for new, string for editing existing
   const [customDerived, setCustomDerived] = useState(new Set());
-  const [importError, setImportError] = useState(null);
+  const [importMessage, setImportMessage] = useState(null); // { error: bool, text }
+  const [initialEdit, setInitialEdit] = useState(null); // { name, vars } when the editor opened
   const fileInputRef = useRef(null);
+  const editingRef = useRef(false);
+
+  const startEditing = useCallback((name, vars, id) => {
+    setEditName(name);
+    setEditVars({ ...vars });
+    setEditId(id);
+    setCustomDerived(computeInitialCustomDerived(vars));
+    setInitialEdit({ name, vars: JSON.stringify(vars) });
+    setEditing(true);
+  }, []);
 
   const themes = getThemeList();
 
@@ -115,30 +129,18 @@ export default function ThemeContent() {
   // ── Create new theme ──
   const handleCreateNew = useCallback(() => {
     const current = getTheme(activeThemeId);
-    if (current) {
-      setEditName('My Theme');
-      setEditVars({ ...current.variables });
-      setEditId(null);
-      setCustomDerived(computeInitialCustomDerived(current.variables));
-      setEditing(true);
-    }
-  }, [getTheme, activeThemeId]);
+    if (current) startEditing(nextDefaultThemeName(getThemeList().map(t => t.name)), current.variables, null);
+  }, [getTheme, getThemeList, activeThemeId, startEditing]);
 
   // ── Edit existing custom theme ──
   const handleEdit = useCallback(() => {
     const theme = getTheme(activeThemeId);
-    if (theme && !theme.builtIn) {
-      setEditName(theme.name);
-      setEditVars({ ...theme.variables });
-      setEditId(theme.id);
-      setCustomDerived(computeInitialCustomDerived(theme.variables));
-      setEditing(true);
-    }
-  }, [getTheme, activeThemeId]);
+    if (theme && !theme.builtIn) startEditing(theme.name, theme.variables, theme.id);
+  }, [getTheme, activeThemeId, startEditing]);
 
   // ── Delete custom theme ──
   const handleDelete = useCallback(() => {
-    if (window.confirm('Delete this theme?')) {
+    if (window.confirm(t("Delete this theme?"))) {
       deleteCustomTheme(activeThemeId);
       setPlayerField('theme', 'classic');
     }
@@ -197,18 +199,47 @@ export default function ThemeContent() {
 
   // ── Save edited theme ──
   const handleSave = useCallback(() => {
-    const id = editId || editName.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_-]/g, '') || 'custom_' + Date.now();
-    const theme = saveCustomTheme({ id, name: editName, variables: editVars });
+    const name = editName.trim() || t("My Theme");
+    const theme = saveCustomTheme({ id: editId, name, variables: editVars });
     switchTheme(theme.id);
     setPlayerField('theme', theme.id);
+    editingRef.current = false; // the popup may unmount right after saving: don't revert the preview
     setEditing(false);
   }, [editId, editName, editVars, saveCustomTheme, switchTheme, setPlayerField]);
 
   // ── Cancel editing ──
   const handleCancel = useCallback(() => {
     cancelPreview();
+    editingRef.current = false;
     setEditing(false);
   }, [cancelPreview]);
+
+  // A new theme always counts as unsaved; an edited one only once something changed.
+  const dirty = editing && (
+    editId === null ||
+    editName !== initialEdit?.name ||
+    JSON.stringify(editVars) !== initialEdit?.vars
+  );
+
+  // Let the settings popup ask before closing or switching tabs with unsaved changes.
+  const saveRef = useRef(handleSave);
+  const cancelRef = useRef(handleCancel);
+  useEffect(() => {
+    saveRef.current = handleSave;
+    cancelRef.current = handleCancel;
+  });
+  useEffect(() => {
+    setUnsavedGuard?.(dirty ? { save: () => saveRef.current(), discard: () => cancelRef.current() } : null);
+  }, [dirty, setUnsavedGuard]);
+  useEffect(() => () => setUnsavedGuard?.(null), [setUnsavedGuard]);
+
+  // Leaving the tab while editing must not leave the preview applied.
+  useEffect(() => {
+    editingRef.current = editing;
+  }, [editing]);
+  useEffect(() => () => {
+    if (editingRef.current) cancelRef.current();
+  }, []);
 
   // ── Export ──
   const handleExport = useCallback(() => {
@@ -219,14 +250,14 @@ export default function ThemeContent() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `theme_${activeThemeId}.json`;
+      a.download = themeExportFileName(getTheme(activeThemeId));
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
       // Fallback: copy to clipboard
       navigator.clipboard?.writeText(json);
     }
-  }, [exportTheme, activeThemeId]);
+  }, [exportTheme, getTheme, activeThemeId]);
 
   // ── Import ──
   const handleImportClick = useCallback(() => {
@@ -236,15 +267,23 @@ export default function ThemeContent() {
   const handleImportFile = useCallback((e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setImportError(null);
+    setImportMessage(null);
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const theme = importTheme(ev.target.result);
-      if (theme) {
+      try {
+        const { status, theme, renamed } = importTheme(ev.target.result);
         switchTheme(theme.id);
         setPlayerField('theme', theme.id);
-      } else {
-        setImportError('Invalid theme file');
+        setImportMessage({
+          error: false,
+          text: status === 'existing'
+            ? t("You already had \"{name}\", it is now selected.", { name: theme.name })
+            : renamed
+              ? t("Imported as \"{name}\" (that name was taken).", { name: theme.name })
+              : t("Imported \"{name}\".", { name: theme.name }),
+        });
+      } catch (err) {
+        setImportMessage({ error: true, text: t("Invalid theme file: {error}", { error: err.message }) });
       }
     };
     reader.readAsText(file);
@@ -257,10 +296,10 @@ export default function ThemeContent() {
   // ── Render ──
   if (editing) {
     return (
-      <div className="section selected" style={{ gap: 4 }}>
+      <div className="section selected theme-editor" style={{ gap: 4 }}>
         {/* Theme name */}
         <div className="option-row" style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
-          <span style={{ marginRight: 10, whiteSpace: 'nowrap' }}>Theme name:</span>
+          <span style={{ marginRight: 10, whiteSpace: 'nowrap' }}>{t("Theme name:")}</span>
           <input
             type="text"
             value={editName}
@@ -277,17 +316,12 @@ export default function ThemeContent() {
         >
           <div>
             <i className={`icon-${editVars['--bg-body-image'] !== 'none' ? 'ok' : 'cancel'}`} />
-            Show background image
+            {t("Show background image")}
           </div>
         </div>
 
         {/* Color pickers grouped by category */}
-        <div style={{
-          maxHeight: 280,
-          overflowY: 'auto',
-          marginTop: 4,
-          paddingRight: 4,
-        }} className="subtle-thin-scrollbar">
+        <div style={{ marginTop: 4, paddingRight: 4 }}>
           {VARIABLE_GROUPS.map(group => (
             <div key={group.label} style={{ marginBottom: 10 }}>
               <div style={{
@@ -298,7 +332,7 @@ export default function ThemeContent() {
                 marginBottom: 4,
                 opacity: 0.6,
               }}>
-                {group.label}
+                {t(group.label)}
               </div>
               {group.vars.map(v => {
                 const currentVal = editVars[v.key] || '';
@@ -315,7 +349,7 @@ export default function ThemeContent() {
                       padding: '2px 4px',
                       borderRadius: 3,
                     }}>
-                      <span style={{ fontSize: 13, flex: 1 }}>{v.label}</span>
+                      <span style={{ fontSize: 13, flex: 1 }}>{t(v.label)}</span>
                       {isRange ? (
                         <RangeControl
                           value={currentVal || `0${v.unit}`}
@@ -358,7 +392,7 @@ export default function ThemeContent() {
                             onChange={() => handleToggleDerived(v.key, derivedList)}
                             style={{ width: 12, height: 12 }}
                           />
-                          Personalizar {derivedList.map(d => d.label).join(' / ')}
+                          {t("Customize {names}", { names: derivedList.map(d => t(d.label)).join(' / ') })}
                         </label>
 
                         {isCustomizing && (
@@ -372,7 +406,7 @@ export default function ThemeContent() {
                                   justifyContent: 'space-between',
                                   marginBottom: 3,
                                 }}>
-                                  <span style={{ fontSize: 12, opacity: 0.75 }}>{d.label}</span>
+                                  <span style={{ fontSize: 12, opacity: 0.75 }}>{t(d.label)}</span>
                                   <ColorAlphaControl
                                     value={dVal}
                                     onChange={val => handleColorChange(d.key, val)}
@@ -391,10 +425,11 @@ export default function ThemeContent() {
           ))}
         </div>
 
-        {/* Save / Cancel buttons */}
-        <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-          <button onClick={handleSave} style={{ flex: 1 }}>Save</button>
-          <button onClick={handleCancel} style={{ flex: 1 }}>Cancel</button>
+        {/* Save / Cancel: sticky at the bottom of the tab so they are always visible */}
+        <div className="theme-editor-actions">
+          {dirty && <span className="theme-editor-unsaved">{t("Unsaved changes")}</span>}
+          <button onClick={handleSave} className="confirm-primary">{t("Save")}</button>
+          <button onClick={handleCancel}>{t("Cancel")}</button>
         </div>
       </div>
     );
@@ -405,7 +440,7 @@ export default function ThemeContent() {
     <div className="section selected" style={{ gap: 6 }}>
       {/* Theme selector */}
       <div className="option-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span>Theme</span>
+        <span>{t("Theme")}</span>
         <select
           value={activeThemeId}
           onChange={handleThemeChange}
@@ -431,15 +466,15 @@ export default function ThemeContent() {
       {/* Action buttons */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         <button onClick={handleCreateNew} style={{ flex: 1 }}>
-          Create New
+          {t("Create New")}
         </button>
         {isCustom && (
           <>
             <button onClick={handleEdit} style={{ flex: 1 }}>
-              Edit
+              {t("Edit")}
             </button>
             <button onClick={handleDelete} style={{ flex: 1 }}>
-              Delete
+              {t("Delete")}
             </button>
           </>
         )}
@@ -448,10 +483,10 @@ export default function ThemeContent() {
       {/* Import / Export */}
       <div style={{ display: 'flex', gap: 6 }}>
         <button onClick={handleExport} style={{ flex: 1 }}>
-          Export
+          {t("Export")}
         </button>
         <button onClick={handleImportClick} style={{ flex: 1 }}>
-          Import
+          {t("Import")}
         </button>
         <input
           ref={fileInputRef}
@@ -462,8 +497,8 @@ export default function ThemeContent() {
         />
       </div>
 
-      {importError && (
-        <p style={{ color: '#e56e56', fontSize: 12, marginTop: 4 }}>{importError}</p>
+      {importMessage && (
+        <p style={{ color: importMessage.error ? '#e56e56' : 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>{importMessage.text}</p>
       )}
     </div>
   );

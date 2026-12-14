@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { BUILTIN_THEMES, DEFAULT_THEME_ID } from './themes.js';
 import { expandThemeVariables } from './themeUtils.js';
+import { parseThemeFile, planThemeImport, uniqueThemeId } from './themeIds.js';
 
 const ThemeContext = createContext(null);
 
@@ -154,9 +155,11 @@ export function ThemeProvider({ children, initialThemeId }) {
     }
   }, [activeThemeId, allThemes]);
 
+  // Without an id (a new theme) a free one is generated, so it never replaces another theme.
   const saveCustomTheme = useCallback((theme) => {
+    const editable = theme.id && customThemes[theme.id];
     const themeData = {
-      id: theme.id,
+      id: editable ? theme.id : uniqueThemeId(theme.name, Object.keys(allThemes)),
       name: theme.name,
       builtIn: false,
       variables: theme.variables,
@@ -164,7 +167,7 @@ export function ThemeProvider({ children, initialThemeId }) {
     saveCustomThemeToDisk(themeData);
     setCustomThemes(prev => ({ ...prev, [themeData.id]: themeData }));
     return themeData;
-  }, []);
+  }, [allThemes, customThemes]);
 
   const deleteCustomTheme = useCallback((themeId) => {
     if (BUILTIN_THEMES[themeId]) return false; // Can't delete built-in
@@ -186,26 +189,17 @@ export function ThemeProvider({ children, initialThemeId }) {
     return JSON.stringify({ id: theme.id, name: theme.name, variables: theme.variables }, null, 2);
   }, [allThemes]);
 
+  // Never replaces an existing theme: an identical one is reused, anything else is added
+  // with a free id (and a free name if it clashes). Throws with a readable message if invalid.
+  // Returns { status: 'existing' | 'imported', theme, renamed }.
   const importTheme = useCallback((jsonString) => {
-    try {
-      const data = JSON.parse(jsonString);
-      if (!data || !data.name || !data.variables) {
-        throw new Error('Invalid theme format: missing name or variables');
-      }
-      // Generate a unique ID if it collides with built-in
-      let id = data.id || data.name.toLowerCase().replace(/\s+/g, '_');
-      if (BUILTIN_THEMES[id]) {
-        id = id + '_custom';
-      }
-      const theme = { id, name: data.name, builtIn: false, variables: data.variables };
-      saveCustomThemeToDisk(theme);
-      setCustomThemes(prev => ({ ...prev, [id]: theme }));
-      return theme;
-    } catch (e) {
-      console.error('Failed to import theme:', e);
-      return null;
+    const plan = planThemeImport(parseThemeFile(jsonString), allThemes);
+    if (plan.status === 'imported') {
+      saveCustomThemeToDisk(plan.theme);
+      setCustomThemes(prev => ({ ...prev, [plan.theme.id]: plan.theme }));
     }
-  }, []);
+    return plan;
+  }, [allThemes]);
 
   const getThemeList = useCallback(() => {
     return Object.values(allThemes).map(t => ({

@@ -1,0 +1,83 @@
+apply plugin: 'com.android.application'
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+// The app version comes from package.json, like the desktop builds: "1.2.3" -> versionCode 10203.
+// The in-app updater compares it with the "version" of the release manifest.
+def appVersion = new groovy.json.JsonSlurper().parse(rootProject.file("../package.json")).version
+def appVersionCode = appVersion.tokenize(".").take(3).collect { it.replaceAll("[^0-9].*", "") as int }
+    .inject(0) { code, part -> code * 100 + part }
+
+// Release signing key. It lives outside the repository (see android-signing/LEEME.txt): every
+// release must be signed with the same key, or Android refuses to install it as an update.
+// Looked up in HAXBALL_KEYSTORE_PROPERTIES, android/keystore.properties or ../android-signing/.
+def keystorePropertiesFile = [System.getenv("HAXBALL_KEYSTORE_PROPERTIES"),
+                              rootProject.file("keystore.properties").path,
+                              rootProject.file("../../android-signing/keystore.properties").path]
+    .findAll { it }.collect { new File(it) }.find { it.isFile() }
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile) keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+
+android {
+    namespace = "com.nodehaxball.client"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.nodehaxball.client"
+        minSdkVersion rootProject.ext.minSdkVersion
+        versionCode appVersionCode
+        versionName appVersion
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        if (keystorePropertiesFile) {
+            release {
+                storeFile new File(keystorePropertiesFile.parentFile, keystoreProperties["storeFile"])
+                storePassword keystoreProperties["storePassword"]
+                keyAlias keystoreProperties["keyAlias"]
+                keyPassword keystoreProperties["keyPassword"]
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (keystorePropertiesFile) signingConfig signingConfigs.release
+            else logger.warn("No keystore.properties found: the release APK will be unsigned.")
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // WebSockets with a custom Origin header and HTTP without CORS (HaxNetPlugin)
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

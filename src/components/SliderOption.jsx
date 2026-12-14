@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { t, useT } from "../i18n/index.js";
 
 export default function SliderOption({title, min, max, step, value, defaultValue, onChange}) {
+  useT();
     const [sliderValue, setSliderValue] = useState(value);
     const handleChange = (e) => {
         setSliderValue(e.target.value);
@@ -27,7 +29,7 @@ export default function SliderOption({title, min, max, step, value, defaultValue
             />
             {(
                 <a onClick={handleRestart} style={{ marginLeft: 'auto', cursor: (value !== defaultValue ? 'pointer' : "not-allowed"), fontSize: '12px', color: '#888' }}>
-                Reset
+                {t("Reset")}
                 </a>
             )}
         </div>

@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState, useImperativeHandle } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 const MIN_CHAT_HEIGHT = 33;
 const MAX_CHAT_HEIGHT = 400;
 const IME_COMMIT_GRACE_MS = 50;
+// How far from the bottom (px) the log still counts as "at the bottom" and keeps following new rows.
+const STICK_THRESHOLD_PX = 24;
 
 export default React.memo(function ChatBox({
-  ref,
+  session,
   onChatSubmit,
   chatInputRef,
   height,
@@ -15,21 +17,37 @@ export default React.memo(function ChatBox({
 }) {
   const [chatHeight, setChatHeight] = useState(height);
   const [isResizing, setIsResizing] = useState(false);
+  const resizePointerRef = useRef(null);
   const chatContainerRef = useRef(null);
   const startYRef = useRef(0);
   const startHeightRef = useRef(0);
   const chatRef = useRef(chat);
   const setPlayerFieldRef = useRef(setPlayerField);
-  const [chatRows, setChatRows] = useState([]);
-  const MAX_CHAT_ROWS = 200;
-
-  useImperativeHandle(ref, () => ({
-    addRow: (row) => setChatRows(prev => {
-      const next = [...prev, row];
-      return next.length > MAX_CHAT_ROWS ? next.slice(next.length - MAX_CHAT_ROWS) : next;
-    }),
-    clear: () => setChatRows([]),
-  }), []);
+  const chatRows = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const logRef = useRef(null);
+  // Whether the log follows new rows. Only the user scrolling up turns it off.
+  const stickToBottomRef = useRef(true);
+  const scrollToBottom = () => {
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  };
+  const handleLogScroll = () => {
+    const log = logRef.current;
+    if (!log || log.clientHeight === 0) return;
+    stickToBottomRef.current = log.scrollHeight - log.scrollTop - log.clientHeight <= STICK_THRESHOLD_PX;
+  };
+  // Stable React keys per row object. Index keys made React re-patch every row once the
+  // log hit its 200-row cap (all indices shift by one per new message), causing jank in busy rooms.
+  const rowKeysRef = useRef({ map: new WeakMap(), next: 0 });
+  const rowKey = (row) => {
+    const keys = rowKeysRef.current;
+    let key = keys.map.get(row);
+    if (key === undefined) {
+      key = keys.next++;
+      keys.map.set(row, key);
+    }
+    return key;
+  };
 
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState("");
@@ -71,6 +89,22 @@ export default React.memo(function ChatBox({
     chatRef.current = chat;
   }, [chat]);
 
+  // Before paint, so a new row never shows up below the visible area for a frame.
+  useLayoutEffect(() => {
+    if (stickToBottomRef.current) scrollToBottom();
+  }, [chatRows]);
+
+  // Resizing the chat (or the window) changes the visible height without a scroll event.
+  useEffect(() => {
+    const log = logRef.current;
+    if (!log) return undefined;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) scrollToBottom();
+    });
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     setPlayerFieldRef.current = setPlayerField;
   }, [setPlayerField]);
@@ -82,22 +116,27 @@ export default React.memo(function ChatBox({
   useEffect(() => {
     if (!isResizing) return undefined;
 
+    // Never taller than the screen (phones in landscape are ~400px high).
+    const maxHeight = Math.max(MIN_CHAT_HEIGHT, Math.min(MAX_CHAT_HEIGHT, window.innerHeight - 60));
+    const heightAt = (event) => Math.min(
+      Math.max(startHeightRef.current + startYRef.current - event.clientY, MIN_CHAT_HEIGHT),
+      maxHeight
+    );
+    let lastHeight = startHeightRef.current;
+
     const handlePointerMove = (event) => {
-      const nextHeight = Math.min(
-        Math.max(startHeightRef.current + startYRef.current - event.clientY, MIN_CHAT_HEIGHT),
-        MAX_CHAT_HEIGHT
-      );
-      //setChatHeight(nextHeight);
+      if (event.pointerId !== resizePointerRef.current) return;
+      lastHeight = heightAt(event);
       if (chatContainerRef.current) {
-        chatContainerRef.current.style.height = `${nextHeight}px`;
+        chatContainerRef.current.style.height = `${lastHeight}px`;
       }
     };
 
-    const handlePointerUp = (event) => {
-      const nextHeight = Math.min(
-        Math.max(startHeightRef.current + startYRef.current - event.clientY, MIN_CHAT_HEIGHT),
-        MAX_CHAT_HEIGHT
-      );
+    // pointercancel (the touch was taken over by the system) keeps the last height it reached.
+    const handlePointerEnd = (event) => {
+      if (event.pointerId !== resizePointerRef.current) return;
+      const nextHeight = event.type === "pointerup" ? heightAt(event) : lastHeight;
+      resizePointerRef.current = null;
       setChatHeight(nextHeight);
       setPlayerFieldRef.current("chat", { ...chatRef.current, height: nextHeight });
       setIsResizing(false);
@@ -106,11 +145,13 @@ export default React.memo(function ChatBox({
     };
 
     window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp, { once: true });
+    window.addEventListener("pointerup", handlePointerEnd);
+    window.addEventListener("pointercancel", handlePointerEnd);
 
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
     };
@@ -252,10 +293,14 @@ export default React.memo(function ChatBox({
       }
     }
 
-    if (e.code === "Enter" || e.code === "NumpadEnter") {
+    // Android keyboards often leave e.code empty, so e.key is checked too.
+    if (e.code === "Enter" || e.code === "NumpadEnter" || e.key === "Enter") {
       e.preventDefault();
       const value = chatInputRef.current ? chatInputRef.current.value : "";
       onChatSubmit(value);
+      // Sending a message always brings the log back to the newest rows.
+      stickToBottomRef.current = true;
+      scrollToBottom();
       if (chatInputRef.current) chatInputRef.current.value = "";
       closeMention();
     }
@@ -265,10 +310,13 @@ export default React.memo(function ChatBox({
     event.preventDefault();
     event.stopPropagation();
 
-    const currentHeight = typeof chatHeight === "number"
-      ? chatHeight
-      : parseInt(chatHeight, 10) || MIN_CHAT_HEIGHT;
+    // Start from the height on screen, which a max-height may have made smaller than the saved one.
+    const currentHeight = chatContainerRef.current?.getBoundingClientRect().height
+      || (typeof chatHeight === "number" ? chatHeight : parseInt(chatHeight, 10) || MIN_CHAT_HEIGHT);
 
+    // Keep receiving the pointer while the finger/mouse moves outside the handle.
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    resizePointerRef.current = event.pointerId;
     startYRef.current = event.clientY;
     startHeightRef.current = currentHeight;
     setIsResizing(true);
@@ -299,9 +347,10 @@ export default React.memo(function ChatBox({
           ))}
         </div>
         <div data-hook="drag" className="drag" onPointerDown={resizeStart}></div>
-        <div data-hook="log" className="log subtle-thin-scrollbar">
+        <div data-hook="log" className="log subtle-thin-scrollbar" ref={logRef} onScroll={handleLogScroll}>
           <div className="log-contents">
-            {chatRows.map(({ type, className, content, color, font }, i) => {
+            {chatRows.map((row) => {
+              const { type, className, content, color, font } = row;
               let e = {};
               if (type == 0 && className != null) e.className = className;
               else if (type == 1) {
@@ -338,7 +387,7 @@ export default React.memo(function ChatBox({
                 }
               }
               return (
-                <p key={i} className={e.className} style={e.style}>
+                <p key={rowKey(row)} className={e.className} style={e.style}>
                   {content}
                 </p>
               );

@@ -664,10 +664,44 @@ th {
 
 .dialog > div > .room-search {
     margin-bottom: 18px;
+    display: flex;
+    gap: 8px;
+}
+
+/* Distance filter next to the search box */
+.dialog > div > .room-search select {
+    flex: 0 0 auto;
+    height: 40px;
+    padding: 0 10px;
+    border: 1px solid var(--border-accent);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 14px;
+    outline: none;
+    cursor: pointer;
+}
+
+/* Room list headers sort the list when clicked */
+.roomlist-view .list thead td.sortable {
+    cursor: pointer;
+    user-select: none;
+}
+
+.roomlist-view .list thead td.sortable:hover,
+.roomlist-view .list thead td.sorted {
+    color: var(--text-primary);
+}
+
+.roomlist-view .list thead td .sort-arrow {
+    margin-left: 4px;
+    font-size: 10px;
 }
 
 .dialog > div > .room-search input {
     width: 100%;
+    flex: 1;
+    min-width: 0;
     height: 40px;
     padding: 0 14px;
     border: 1px solid var(--border-accent);
@@ -817,6 +851,11 @@ th {
 
 .basic-dialog p {
     line-height: 1.4em
+}
+
+.room-link-view a {
+    text-decoration: underline;
+    word-break: break-all
 }
 
 .simple-dialog-view {
@@ -1918,7 +1957,23 @@ th {
     right: 10px;
     border-radius: 2.5px;
     cursor: n-resize;
-    height: 5px
+    height: 5px;
+    z-index: 1;
+    touch-action: none
+}
+
+/* Touch screens: a finger-sized grab area and a bigger grip */
+@media (pointer: coarse) {
+    .chatbox-view-contents>.drag::after {
+        top: -16px;
+        bottom: -12px
+    }
+
+    .chatbox-view-contents>.drag::before {
+        left: calc(50% - 24px);
+        width: 48px;
+        background-color: rgba(255, 255, 255, .35)
+    }
 }
 
 .chatbox-view-contents>.drag:hover::before {
@@ -1951,8 +2006,13 @@ th {
     overflow: hidden;
     overflow-y: scroll;
     display: flex;
-    flex-direction: column-reverse;
+    flex-direction: column;
     line-height: 1.3
+}
+
+/* Keeps short logs at the bottom; ChatBox scrolls to the newest row itself. */
+.chatbox-view-contents>.log .log-contents {
+    margin-top: auto
 }
 
 .chatbox-view-contents>.log .log-contents>p:not(:last-child) {
@@ -2390,6 +2450,46 @@ th {
     left: 0;
     right: 0;
     z-index: 1
+}
+
+/* Transparent canvas over the field where client plugins draw (app.addOverlay) */
+.game-state-view .plugin-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none
+}
+
+/* Buttons added by client plugins (app.addButton) */
+.plugin-button {
+    white-space: nowrap
+}
+
+/* Messages of client plugins (app.toast), over every screen */
+.plugin-toasts {
+    position: fixed;
+    top: 44px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none
+}
+
+.plugin-toast {
+    max-width: 80vw;
+    padding: 6px 14px;
+    border-radius: 6px;
+    background: var(--overlay-dark);
+    color: #fff;
+    font-weight: bold;
+    text-align: center;
+    overflow-wrap: anywhere
 }
 
 .game-state-view .bar-container {
@@ -2962,12 +3062,12 @@ th {
 
 .roomlist-view>.dialog>.splitter>.list col:nth-child(2),
 .room-view.roomlist-view>.container>.splitter>.list col:nth-child(2) {
-    width: 60px
-}
+    width: 88px
+} /* fits the translated headers (Jugadores, Oyuncular) */
 
 .roomlist-view>.dialog>.splitter>.list col:nth-child(3),
 .room-view.roomlist-view>.container>.splitter>.list col:nth-child(3) {
-    width: 40px
+    width: 52px
 }
 
 .roomlist-view>.dialog>.splitter>.list col:nth-child(4),
@@ -3081,8 +3181,10 @@ th {
     -webkit-user-select: none;
     user-select: none;
     flex: 1;
+    min-width: 0;
     position: relative;
-    overflow: hidden
+    overflow-x: hidden;
+    overflow-y: auto
 }
 
 .pick-stadium-view .list>.elem {
@@ -3170,7 +3272,8 @@ th {
 }
 
 .settings-view {
-    width: 400px;
+    width: 520px;
+    max-width: calc(100vw - 20px);
     height: 100%;
     max-height: 500px;
     position: relative;
@@ -3627,4 +3730,660 @@ a:hover {
 .hide-cursor,
 .hide-cursor * {
     cursor: none !important;
+}
+
+/* Plugins settings tab */
+.plugins-tab {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-right: 4px;
+}
+
+.plugins-tab h3 {
+    margin: 8px 0 2px;
+    font-size: 14px;
+}
+
+.plugins-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.plugins-warning {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.addon-row {
+    background-color: var(--bg-secondary);
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+
+.addon-row.broken .addon-name {
+    color: var(--text-secondary);
+    text-decoration: line-through;
+}
+
+.addon-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.addon-title {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    cursor: pointer;
+    min-width: 0;
+}
+
+.addon-name {
+    font-weight: bold;
+    overflow-wrap: anywhere;
+}
+
+.addon-toggle,
+.addon-expand {
+    cursor: pointer;
+}
+
+.addon-toggle.disabled {
+    cursor: default;
+    opacity: 0.4;
+}
+
+.addon-meta {
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.addon-badge {
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background-color: var(--bg-selected);
+    color: var(--text-secondary);
+}
+
+.addon-badge.error {
+    background-color: var(--btn-danger);
+    color: var(--text-primary);
+}
+
+.addon-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 0 2px 22px;
+}
+
+.addon-description {
+    font-size: 12px;
+    white-space: pre-line;
+}
+
+.addon-error {
+    font-size: 12px;
+    color: var(--btn-danger-hover);
+    overflow-wrap: anywhere;
+}
+
+.addon-file {
+    font-family: monospace;
+}
+
+.addon-variables {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 2px;
+}
+
+.addon-variable {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.addon-variable-name {
+    overflow-wrap: anywhere;
+}
+
+.addon-variable-field,
+.addon-inline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.addon-input {
+    background: #1a1a1a;
+    color: #fff;
+    border: 1px solid #444;
+    border-radius: 4px;
+    padding: 2px 5px;
+    font-size: 12px;
+    max-width: 180px;
+}
+
+.addon-run {
+    padding: 2px 10px;
+    font-size: 12px;
+}
+
+/* VariableType.Keys editor: one tag per key, removable */
+.addon-keys {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 240px;
+}
+
+.addon-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #1a1a1a;
+    border: 1px solid #444;
+    border-radius: 4px;
+    padding: 1px 4px 1px 6px;
+    font-family: monospace;
+}
+
+.addon-key a {
+    cursor: pointer;
+    color: #888;
+}
+
+.addon-key a:hover {
+    color: #fff;
+}
+
+.addon-run.capturing {
+    outline: 1px solid var(--text-link);
+    animation: addon-capturing 1s ease-in-out infinite alternate;
+}
+
+@keyframes addon-capturing {
+    from { opacity: 1 }
+    to { opacity: 0.6 }
+}
+
+.addon-progress {
+    width: 120px;
+}
+
+/* VariableType.CollisionFlags editor */
+.addon-flags summary {
+    cursor: pointer;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.addon-flags-grid {
+    display: grid;
+    grid-template-columns: repeat(4, auto);
+    gap: 2px 10px;
+    padding: 4px 0;
+}
+
+.addon-flags-grid label {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    white-space: nowrap;
+}
+
+.addon-file-pick {
+    display: inline-block;
+    cursor: pointer;
+    background: var(--btn-primary, #244967);
+    border-radius: 4px;
+}
+
+.addon-reset {
+    cursor: pointer;
+    font-size: 11px;
+    color: #888;
+}
+
+/* Theme editor: keep Save / Cancel visible at the bottom of the scrolling tab */
+.settings-view .theme-editor-actions {
+    position: sticky;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 0 2px;
+    margin-top: 6px;
+    background-color: var(--bg-primary);
+    box-shadow: 0 -6px 8px -6px rgba(0, 0, 0, 0.6);
+}
+
+.settings-view .theme-editor-actions button {
+    flex: 1;
+}
+
+.theme-editor-unsaved {
+    flex: 1.2;
+    font-size: 12px;
+    color: var(--btn-danger-hover);
+}
+
+/* Confirm dialog (covers its closest positioned ancestor, e.g. the settings popup) */
+.confirm-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background-color: rgba(0, 0, 0, 0.55);
+    z-index: 10;
+    border-radius: 5px;
+}
+
+.confirm-dialog {
+    max-width: 340px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+.recaptcha-dialog {
+    width: 420px;
+    max-width: calc(100vw - 20px);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+/* Google's reCAPTCHA, drawn in a frame on www.haxball.com (Recaptcha.jsx) */
+.recaptcha-holder {
+    width: 100%;
+    height: 580px;
+    max-height: calc(100vh - 160px);
+    overflow: hidden;
+}
+
+.recaptcha-frame {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
+}
+
+.recaptcha-dialog p {
+    margin: 8px 0;
+}
+
+.recaptcha-error {
+    color: #ff8080;
+}
+
+.confirm-dialog p {
+    margin: 0 0 12px;
+    line-height: 1.4em;
+}
+
+.confirm-buttons {
+    display: flex;
+    gap: 6px;
+}
+
+.confirm-buttons button {
+    flex: 1;
+}
+
+.dialog button.confirm-primary {
+    background-color: var(--btn-success);
+}
+
+.dialog button.confirm-primary:hover {
+    background-color: var(--btn-success-hover);
+}
+
+.dialog button.confirm-danger {
+    background-color: var(--btn-danger);
+}
+
+.dialog button.confirm-danger:hover {
+    background-color: var(--btn-danger-hover);
+}
+
+/* ── Touch controls (Android / touch screens) ── */
+.touch-controls {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--safe-area-inset-left, 0px);
+    right: var(--safe-area-inset-right, 0px);
+    z-index: 3;
+    pointer-events: none;
+    -webkit-user-select: none;
+    user-select: none
+}
+
+/* Movement area: the half of the screen where the movement control is (touchLayout.js) */
+.touch-stick-area {
+    position: absolute;
+    top: 25%;
+    bottom: 0;
+    width: 50%;
+    pointer-events: auto;
+    touch-action: none
+}
+
+.touch-stick-area.left { left: 0 }
+.touch-stick-area.right { right: 0 }
+
+/* Each control is centered on its layout spot and scaled by its size (TouchSlot) */
+.touch-slot {
+    position: absolute;
+    pointer-events: none
+}
+
+.touch-stick-base {
+    position: relative;
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    background-color: rgba(255, 255, 255, .12);
+    border: 2px solid rgba(255, 255, 255, .35);
+    box-sizing: border-box;
+    opacity: .7
+}
+
+.touch-stick-base.active {
+    opacity: 1
+}
+
+/* D-pad: a cross */
+.touch-dpad {
+    position: relative;
+    width: 132px;
+    height: 132px;
+    opacity: .7
+}
+
+.touch-dpad.active {
+    opacity: 1
+}
+
+.touch-dpad-arm {
+    position: absolute;
+    width: 44px;
+    height: 44px;
+    background-color: rgba(255, 255, 255, .18);
+    border: 2px solid rgba(255, 255, 255, .45);
+    box-sizing: border-box;
+    border-radius: 6px
+}
+
+.touch-dpad-arm.active {
+    background-color: rgba(255, 255, 255, .5)
+}
+
+.touch-dpad-arm.up { left: 44px; top: 0 }
+.touch-dpad-arm.down { left: 44px; bottom: 0 }
+.touch-dpad-arm.left { left: 0; top: 44px }
+.touch-dpad-arm.right { right: 0; top: 44px }
+
+.touch-stick-knob {
+    position: absolute;
+    left: 28px;
+    top: 28px;
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    background-color: rgba(255, 255, 255, .45)
+}
+
+.touch-stick-hint {
+    width: 100px;
+    height: 100px;
+    border-radius: 50%;
+    border: 2px dashed rgba(255, 255, 255, .25)
+}
+
+.touch-kick {
+    width: 96px;
+    height: 96px;
+    border-radius: 50%;
+    background-color: rgba(255, 255, 255, .18);
+    border: 2px solid rgba(255, 255, 255, .45);
+    color: var(--text-primary);
+    font-family: "Open Sans", sans-serif;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    touch-action: none
+}
+
+.touch-kick.active {
+    background-color: rgba(255, 255, 255, .45)
+}
+
+/* Two-view camera button */
+.touch-view {
+    padding: 6px 14px;
+    border: 0;
+    border-radius: 5px;
+    background-color: var(--btn-primary);
+    color: var(--text-primary);
+    font-family: "Open Sans", sans-serif;
+    font-weight: 700;
+    white-space: nowrap;
+    pointer-events: auto;
+    touch-action: none
+}
+
+/* Two fingers on the field zoom the camera (gameInput.js), so the browser must not take the gesture */
+.game-view canvas {
+    touch-action: none
+}
+
+
+/* Phones: the field fills the screen, the UI keeps clear of the camera cutout.
+   The --safe-area-inset-* values come from Capacitor (insetsHandling "css"); elsewhere they are 0. */
+.game-view {
+    box-sizing: border-box;
+    padding-left: var(--safe-area-inset-left, 0px);
+    padding-right: var(--safe-area-inset-right, 0px)
+}
+
+.game-view>.buttons {
+    right: var(--safe-area-inset-right, 0px)
+}
+
+/* Short screens (phones in landscape): a compact room view that scrolls if it still does not fit. */
+@media (max-height: 500px) {
+    /* The chat can be resized up to almost the whole height, but never off the screen */
+    .chatbox-view {
+        max-height: calc(100vh - 60px)
+    }
+
+    .room-view>.container {
+        padding: 6px 8px;
+        overflow-y: auto
+    }
+
+    .room-view>.container>h1 {
+        font-size: 16px;
+        margin-bottom: 6px !important;
+        padding-top: 0;
+        padding-bottom: 3px
+    }
+
+    .room-view>.container>:not(:last-child) {
+        margin-bottom: 6px
+    }
+
+    .room-view>.container>.teams {
+        flex: 1 0 auto;
+        min-height: 110px
+    }
+
+    .room-view>.container>.teams>.tools>:not(:last-child) {
+        margin-bottom: 3px
+    }
+
+    .room-view button,
+    .room-view>.container button {
+        padding: 4px 10px;
+        font-size: 13px
+    }
+}
+
+/* Android update notice (src/features/update/UpdateNotice.jsx) */
+.update-notice-backdrop {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background-color: rgba(0, 0, 0, 0.4);
+    z-index: 1100;
+}
+
+.update-notice {
+    max-width: min(460px, calc(100vw - 40px));
+}
+
+.update-notice .update-progress {
+    width: 100%;
+    margin: 6px 0;
+}
+
+.update-notice .update-error {
+    color: #ff8a80;
+}
+
+/* An SVG icon that sits like a fontello icon (1em, current text color) */
+.svg-icon {
+    width: 1em;
+    height: 1em;
+    vertical-align: -0.125em;
+    fill: currentColor
+}
+
+/* On-screen controls layout editor (TouchLayoutEditor.jsx) */
+.touch-layout-editor {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    background-color: rgba(0, 0, 0, .55);
+    -webkit-user-select: none;
+    user-select: none
+}
+
+.touch-layout-editor .touch-stick-area {
+    background-color: rgba(255, 255, 255, .06);
+    pointer-events: none
+}
+
+.touch-layout-editor .touch-slot.editing {
+    pointer-events: auto;
+    touch-action: none
+}
+
+.touch-layout-editor .touch-slot.editing > * {
+    pointer-events: none
+}
+
+.touch-layout-editor .touch-slot.selected {
+    outline: 2px dashed rgba(255, 255, 255, .8);
+    outline-offset: 6px;
+    border-radius: 8px
+}
+
+.touch-layout-toolbar {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(560px, calc(100vw - 40px));
+    padding: 8px 14px;
+    border-radius: 8px;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: "Open Sans", sans-serif;
+    font-size: 13px;
+    text-align: center
+}
+
+.touch-layout-toolbar p {
+    margin: 0 0 6px
+}
+
+.touch-layout-size {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px
+}
+
+.touch-layout-size input[type="range"] {
+    flex: 1
+}
+
+.touch-layout-size span {
+    width: 42px;
+    text-align: right
+}
+
+.touch-layout-toolbar .buttons {
+    display: flex;
+    justify-content: center;
+    gap: 8px
+}
+
+.touch-layout-toolbar button {
+    padding: 5px 15px;
+    border: 0;
+    border-radius: 5px;
+    background-color: var(--btn-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-weight: 700
+}
+
+/* While arranging the controls: hide the settings window and the game's real controls behind the editor */
+body.touch-layout-editing .settings-view,
+body.touch-layout-editing .game-view>.touch-controls {
+    visibility: hidden
+}
+
+.addon-remove {
+    align-self: flex-end;
+    order: 1
+}
+
+/* Touch: admins hold a player, then drag it to another team (PlayerListView.jsx) */
+.player-list-item.movable {
+    touch-action: none
+}
+
+.player-list-item.picked {
+    opacity: .4
+}
+
+.player-drag-ghost {
+    position: fixed;
+    z-index: 3000;
+    transform: translate(-50%, -130%);
+    padding: 4px 10px;
+    border-radius: 5px;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: "Open Sans", sans-serif;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .5)
 }

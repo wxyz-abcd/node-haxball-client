@@ -7,8 +7,25 @@ import ErrorConnection from "./components/ErrorConnection.jsx";
 import Popup from "../../components/Popup.jsx";
 import InputDialog from "../../components/InputDialog.jsx";
 import Recaptcha from "./Recaptcha.jsx";
+import { isAndroid, solveCaptcha } from "../../platform/index.js";
+import { t, useT } from "../../i18n/index.js";
+import { emit as emitClientEvent } from "../plugins/clientPlugins.js";
+
+// Why joining failed, as client plugins get it in the "joinFailed" event.
+function failureReason(err) {
+  const codes = window.API?.Errors?.ErrorCodes ?? {};
+  switch (err?.code) {
+    case codes.RoomFull: return "full";
+    case codes.WrongPassword: return "password";
+    case codes.BannedBefore: return "banned";
+    case codes.KickedNow: return "kicked";
+    case codes.RoomClosed: return "closed";
+    default: return "other";
+  }
+}
 
 export default function JoinRoom() {
+  useT();
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -29,12 +46,12 @@ export default function JoinRoom() {
       setPopup({
         component: InputDialog,
         props: {
-          title: "Incorrect password",
-          message: "The room requires a password. Please try again:",
-          placeholder: "Enter password…",
+          title: t("Incorrect password"),
+          message: t("The room requires a password. Please try again:"),
+          placeholder: t("Enter password…"),
           inputType: "password",
-          submitText: "Retry",
-          cancelText: "Back",
+          submitText: t("Retry"),
+          cancelText: t("Back"),
           onSubmit: (value) => {
             closePopup();
             resolve(value);
@@ -55,16 +72,36 @@ export default function JoinRoom() {
     cancelRef.current = null;
     setCancel(null);
     setDisconnectedMessage(null);
+    emitClientEvent("beforeJoin", { roomId });
 
     joinRoom({
       id: roomId,
       password,
       recaptchaVal,
       recaptchaFn: () => {
+        if (isAndroid) {
+          // The captcha opens in a native window that is on haxball.com, as the room requires.
+          solveCaptcha(roomId)
+            .then((token) => {
+              cancelRef.current?.();
+              attemptJoin(roomId, password, token);
+            })
+            .catch((err) => {
+              const msg = String(err?.message ?? err);
+              if (msg === "cancelled") navigate("/RoomList");
+              else setDisconnectedMessage(t("Captcha failed: {error}", { error: msg }));
+            });
+          return;
+        }
         setPopup({
           component: Recaptcha,
           props: {
             roomData: { roomId },
+            onCancel: () => {
+              closePopup();
+              cancelRef.current?.();
+              navigate("/RoomList");
+            },
             onSuccess: (token) => {
               closePopup();
               // cancel any stale join and retry with the token
@@ -79,6 +116,16 @@ export default function JoinRoom() {
       },
       onClose: async (err) => {
         const msg = err?.toString?.() ?? String(err);
+        // Plugins may retry (e.g. wait for a free spot); ignored once the player left this screen.
+        emitClientEvent("joinFailed", {
+          roomId,
+          reason: failureReason(err),
+          code: err?.code ?? null,
+          message: msg,
+          retry: () => {
+            if (mountedRef.current) attemptJoin(roomId, password, null);
+          },
+        });
         const isPasswordError =
           /password/i.test(msg) || /wrong/i.test(msg) || /incorrect/i.test(msg);
 
@@ -102,8 +149,11 @@ export default function JoinRoom() {
   }, [joinRoom, askPassword, navigate, closePopup]);
 
   // cleanup pending join on unmount
+  const mountedRef = useRef(true);
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       try { cancelRef.current?.(); } catch (e) {}
     };
   }, []);

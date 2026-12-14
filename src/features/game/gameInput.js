@@ -1,3 +1,4 @@
+import { nearestZoomLevel, nextViewLevel, pinchZoom, ZOOM_LEVELS } from "./zoom.js";
 class GameKeysHandler {
     constructor(playerKeys, room, chatInput) {
         this.keyState = room.getKeyState?.() ?? 0;
@@ -17,10 +18,19 @@ class GameKeysHandler {
             }
         };
 
+        // Keys held on the on-screen controls; sent together with the keyboard's.
+        this.touchBits = 0;
+        this.sentState = this.keyState;
         this.queueKeyState = (nextKeyState) => {
-            if (nextKeyState === this.keyState && !this.room._hasPendingKeyState) return;
             this.keyState = nextKeyState;
-            this.room._queuePendingKeyState?.(nextKeyState);
+            const state = nextKeyState | this.touchBits;
+            if (state === this.sentState && !this.room._hasPendingKeyState) return;
+            this.sentState = state;
+            this.room._queuePendingKeyState?.(state);
+        };
+        this.setTouchBits = (bits) => {
+            this.touchBits = bits;
+            this.queueKeyState(this.keyState);
         };
 
         this.pressKey = (key) => {
@@ -59,6 +69,10 @@ export default function setGameInputs(room, roomView, chatApi, keys, canvas, cha
     room._queuePendingKeyState = (state) => {
         room._pendingKeyState = state;
         room._hasPendingKeyState = true;
+        // Send the input right away instead of waiting for the next render tick: with a
+        // frame cap (e.g. 80 FPS) waiting added up to one full frame of input lag. The next
+        // frame extrapolates from the updated state anyway, so visuals stay consistent.
+        room._flushPendingKeyState();
         if (getPlayerField("renderer")?.immediateRender) {
             room.renderer?.requestImmediateRender?.();
         }
@@ -70,15 +84,42 @@ export default function setGameInputs(room, roomView, chatApi, keys, canvas, cha
         return true;
     };
 
-    const zoomValues = {
-        1: 1.0,
-        2: 1.25,
-        3: 1.5,
-        4: 1.75,
-        5: 2,
-        6: 2.25,
-        7: 2.50
-    }
+    // Sets the camera zoom (around the center of the screen) and remembers it.
+    const applyZoom = (zoom) => {
+        const zoomCoeff = room.renderer.setZoom(canvas.width / 2, canvas.height / 2, zoom);
+        const playerRenderer = getPlayerField("renderer");
+        setPlayerField("renderer", { ...playerRenderer, zoomCoeff });
+        return zoomCoeff;
+    };
+
+    // Pinch with two fingers on the field to zoom; on release it settles on the nearest 1-7 level.
+    const touches = new Map();
+    let pinch = null;
+    const touchDistance = () => {
+        const [a, b] = [...touches.values()];
+        return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    const handlePinchDown = (e) => {
+        if (e.pointerType !== "touch") return;
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touches.size === 2) pinch = { startDistance: touchDistance(), startZoom: room.renderer.zoomCoeff };
+    };
+    const handlePinchMove = (e) => {
+        const touch = touches.get(e.pointerId);
+        if (!touch) return;
+        touch.x = e.clientX;
+        touch.y = e.clientY;
+        if (pinch && touches.size === 2) {
+            room.renderer.setZoom(canvas.width / 2, canvas.height / 2, pinchZoom(pinch.startZoom, pinch.startDistance, touchDistance()));
+        }
+    };
+    const handlePinchEnd = (e) => {
+        if (!touches.delete(e.pointerId)) return;
+        if (pinch && touches.size < 2) {
+            pinch = null;
+            applyZoom(ZOOM_LEVELS[nearestZoomLevel(room.renderer.zoomCoeff)]);
+        }
+    };
 
     let gameKeysHandler = new GameKeysHandler(keys, room, chatInput);
 
@@ -118,13 +159,7 @@ export default function setGameInputs(room, roomView, chatApi, keys, canvas, cha
             case "Digit6":
             case "Digit7":
                 if (document.activeElement == chatInput) return;
-                var zoomCoeff = room.renderer.setZoom(
-                    canvas.width / 2,
-                    canvas.height / 2,
-                    zoomValues[Number(e.code.at(-1))]
-                );
-                var playerRenderer = getPlayerField("renderer")
-                setPlayerField("renderer", { ...playerRenderer, ["zoomCoeff"]: zoomCoeff });
+                applyZoom(ZOOM_LEVELS[Number(e.code.at(-1))]);
                 break;
         }
     };
@@ -167,6 +202,10 @@ export default function setGameInputs(room, roomView, chatApi, keys, canvas, cha
     canvas.addEventListener("contextmenu", handleContextMenu);
     canvas.addEventListener("blur", handleBlur);
     canvas.addEventListener("wheel", handleWheel);
+    canvas.addEventListener("pointerdown", handlePinchDown);
+    window.addEventListener("pointermove", handlePinchMove);
+    window.addEventListener("pointerup", handlePinchEnd);
+    window.addEventListener("pointercancel", handlePinchEnd);
     if (document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
         setTimeout(()=>canvas.focus());
     }
@@ -179,6 +218,10 @@ export default function setGameInputs(room, roomView, chatApi, keys, canvas, cha
             canvas.removeEventListener("contextmenu", handleContextMenu);
             canvas.removeEventListener("blur", handleBlur);
             canvas.removeEventListener("wheel", handleWheel);
+            canvas.removeEventListener("pointerdown", handlePinchDown);
+            window.removeEventListener("pointermove", handlePinchMove);
+            window.removeEventListener("pointerup", handlePinchEnd);
+            window.removeEventListener("pointercancel", handlePinchEnd);
             gameKeysHandler.reset();
             room._flushPendingKeyState?.();
             delete room._pendingKeyState;
@@ -188,5 +231,8 @@ export default function setGameInputs(room, roomView, chatApi, keys, canvas, cha
             gameKeysHandler = null;
         },
         setKeys: (newKeys) => gameKeysHandler.setKeys(newKeys),
+        setTouchBits: (bits) => gameKeysHandler?.setTouchBits(bits),
+        // Two-view button: switches between zoom levels viewA and viewB.
+        toggleView: (viewA, viewB) => applyZoom(ZOOM_LEVELS[nextViewLevel(room.renderer.zoomCoeff, viewA, viewB)]),
     };
 }

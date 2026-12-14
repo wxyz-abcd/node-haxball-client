@@ -38,6 +38,7 @@ export default {
       resolution: 'native',
       zoomCoeff: 1.0,
       immediateRender: false,
+      extrapolationCache: true,
       playerAvatarTexturePath: null
     },
     keys: {
@@ -46,5 +47,28 @@ export default {
       left: ["KeyA", "ArrowLeft"],
       right: ["KeyD", "ArrowRight"],
       kick: ["Space", "KeyX", "CtrlLeft"],
+    },
+    // On-screen controls (Android). movement: "joystick" (appears where the thumb lands),
+    // "fixedJoystick" (stays in the bottom-left corner) or "dpad" (a fixed cross).
+    // viewA/viewB: the two zoom levels (1-7, as the number keys) the "View" button switches between.
+    // opacity: of all the on-screen controls, 10-100 (%).
+    touch: {
+      movement: "joystick",
+      viewA: 1,
+      viewB: 3,
+      opacity: 100,
+    },
+    // Room list: column it is sorted by (name, players, pass, distance), direction, and the
+    // distance filter in km (0 = no limit).
+    roomList: {
+      sortBy: "distance",
+      descending: false,
+      maxDistance: 0,
+    },
+    // Saved addon settings, by addon name:
+    // plugins: { [name]: { enabled, vars: { [variable]: value } } }, libraries: { [name]: { vars } }
+    addons: {
+      plugins: {},
+      libraries: {},
     },
 }

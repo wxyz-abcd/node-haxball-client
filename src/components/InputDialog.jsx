@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { t } from "../i18n/index.js";
 
 /**
  * A styled input dialog that replaces window.prompt().
@@ -14,17 +15,19 @@ import { useState, useEffect, useRef } from "react";
  *  - onSubmit:    (value: string) => void
  *  - onCancel:    () => void   (called when user cancels; falls back to onClose)
  *  - onClose:     () => void   (provided automatically by <Popup />)
+ *  - setCloseGuard: provided by <Popup />; Escape is routed to onCancel through it
  */
 export default function InputDialog({
-  title = "Input",
+  title = t("Input"),
   message,
   placeholder = "",
-  submitText = "OK",
-  cancelText = "Cancel",
+  submitText = t("OK"),
+  cancelText = t("Cancel"),
   inputType = "text",
   onSubmit,
   onCancel,
   onClose,
+  setCloseGuard,
 }) {
   const [value, setValue] = useState("");
   const inputRef = useRef(null);
@@ -40,15 +43,15 @@ export default function InputDialog({
     if (onSubmit) onSubmit(value);
   };
 
-  const handleKeyDown = (e) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      handleCancel?.();
-    }
-  };
+  // Escape is handled by the popup layer stack; make it cancel (so a pending prompt resolves).
+  useEffect(() => {
+    if (!setCloseGuard || !handleCancel) return;
+    setCloseGuard(handleCancel);
+    return () => setCloseGuard(null);
+  }, [setCloseGuard, handleCancel]);
 
   return (
-    <div className="room-password-view" onKeyDown={handleKeyDown}>
+    <div className="room-password-view">
       <form className="dialog" onSubmit={handleSubmit} style={{ minWidth: 300 }}>
         <h1>{title}</h1>
         {message && <p style={{ lineHeight: "1.4em", marginBottom: 8 }}>{message}</p>}

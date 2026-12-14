@@ -32,3 +32,6 @@ out
 *.njsproj
 *.sln
 *.sw?
+
+# Benchmark reports (/bench)
+benchmarks

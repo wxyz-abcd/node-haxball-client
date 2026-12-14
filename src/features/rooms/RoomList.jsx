@@ -5,9 +5,16 @@ import { useNavigate } from "react-router-dom";
 import SettingsPopup from "../../components/SettingsPopup.jsx";
 import Popup from "../../components/Popup.jsx";
 import InputDialog from "../../components/InputDialog.jsx";
+import ConfirmDialog from "../../components/ConfirmDialog.jsx";
 import { usePlayerData } from "../../hooks/usePlayerData.jsx";
+import { setPendingReplay } from "../replay/replayStore.js";
+import { DISTANCE_LIMITS, defaultDescending, filterAndSortRooms } from "./roomListView.js";
+import PluginButtons from "../plugins/PluginButtons.jsx";
+import { emit as emitClientEvent } from "../plugins/clientPlugins.js";
+import { t, useT } from "../../i18n/index.js";
 
 const RoomListItem = memo(({ room, isSelected, onClick, onDoubleClick }) => {
+  useT();
   const flagClass = "flagico " + "f-" + room.data.flag;
   const click = useCallback(()=>onClick(room.id), [onClick, room.id]);
   const doubleClick = useCallback(()=>onDoubleClick(room.id), [onDoubleClick, room.id]);
@@ -24,7 +31,7 @@ const RoomListItem = memo(({ room, isSelected, onClick, onDoubleClick }) => {
       <td data-hook="players">
         {room.data.players}/{room.data.maxPlayers}
       </td>
-      <td data-hook="pass">{room.data.password ? "Yes" : "No"}</td>
+      <td data-hook="pass">{room.data.password ? t("Yes") : t("No")}</td>
       <td>
         <div data-hook="flag" className={flagClass}></div>
         <span data-hook="distance">{Math.round(room.dist)}km</span>
@@ -34,6 +41,7 @@ const RoomListItem = memo(({ room, isSelected, onClick, onDoubleClick }) => {
 });
 
 function RoomList() {
+  useT();
   const { player, setPlayerField } = usePlayerData();
   const [rooms, setRooms] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
@@ -79,11 +87,33 @@ function RoomList() {
 
   const handleSearchChange = useCallback((e) => setSearchTerm(e.target.value), []);
 
-  const filteredRooms = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase();
-    if (!term) return rooms;
-    return rooms.filter((room) => room.data.name.toLowerCase().includes(term));
-  }, [rooms, searchTerm]);
+  const listView = player.roomList;
+  const filteredRooms = useMemo(
+    () => filterAndSortRooms(rooms, { ...listView, search: searchTerm }),
+    [rooms, searchTerm, listView]
+  );
+  // Clicking a column header sorts by it; clicking it again reverses the order.
+  const sortBy = useCallback((column) => {
+    const sameColumn = listView.sortBy === column;
+    setPlayerField("roomList", {
+      ...listView,
+      sortBy: column,
+      descending: sameColumn ? !listView.descending : defaultDescending(column),
+    });
+  }, [listView, setPlayerField]);
+  const handleMaxDistanceChange = useCallback(
+    (e) => setPlayerField("roomList", { ...listView, maxDistance: Number(e.target.value) }),
+    [listView, setPlayerField]
+  );
+  const sortableHeader = (column, label) => (
+    <td
+      className={`sortable${listView.sortBy === column ? " sorted" : ""}`}
+      onClick={() => sortBy(column)}
+    >
+      {label}
+      {listView.sortBy === column && <span className="sort-arrow">{listView.descending ? "▼" : "▲"}</span>}
+    </td>
+  );
 
   const handleRowClick = useCallback((roomId) => setRoomSelected(roomId), [setRoomSelected]);
 
@@ -91,11 +121,11 @@ function RoomList() {
     const room = rooms.find(r => r.id === roomId);
     if (room?.data?.password) {
       const password = await promptUser({
-        title: "Password required",
-        message: "This room requires a password:",
-        placeholder: "Enter password…",
+        title: t("Password required"),
+        message: t("This room requires a password:"),
+        placeholder: t("Enter password…"),
         inputType: "password",
-        submitText: "Join",
+        submitText: t("Join"),
       });
       if (password === null) return;
       navigate(`/JoinRoom/${roomId}`, { state: { password } });
@@ -108,11 +138,11 @@ function RoomList() {
     const room = rooms.find(r => r.id === roomSelected);
     if (room?.data?.password) {
       const password = await promptUser({
-        title: "Password required",
-        message: "This room requires a password:",
-        placeholder: "Enter password…",
+        title: t("Password required"),
+        message: t("This room requires a password:"),
+        placeholder: t("Enter password…"),
         inputType: "password",
-        submitText: "Join",
+        submitText: t("Join"),
       });
       if (password === null) return;
       navigate(`/JoinRoom/${roomSelected}`, { state: { password } });
@@ -123,10 +153,10 @@ function RoomList() {
 
   const handleJoinHidden = useCallback(async () => {
     const input = await promptUser({
-      title: "Join hidden room",
-      message: "Enter the room link or ID:",
+      title: t("Join hidden room"),
+      message: t("Enter the room link or ID:"),
       placeholder: "https://www.haxball.com/play?c=… or ID",
-      submitText: "Next",
+      submitText: t("Next"),
     });
     if (!input) return;
     const trimmed = input.trim();
@@ -138,11 +168,11 @@ function RoomList() {
     let password = null;
     if (passwordMatch && passwordMatch.length > 0 &&passwordMatch[1]) {
       password = await promptUser({
-        title: "Room password",
-        message: "Enter password below.\nLeave empty if none.",
-        placeholder: "Password",
+        title: t("Room password"),
+        message: t("Enter password below.\nLeave empty if none."),
+        placeholder: t("Password"),
         inputType: "password",
-        submitText: "Join",
+        submitText: t("Join"),
       });
     }
 
@@ -160,12 +190,28 @@ function RoomList() {
       getRooms(player.geo).then((data) => {
         if (isMountedRef.current) {
           setRooms(data);
+          emitClientEvent("roomListLoaded", { rooms: data });
         }
       });
     }
   }, [player.geo]);
   const goToNameForm = useCallback(() => navigate('/'), [navigate]);
-  const goToHeadless = useCallback(() => navigate('/Headless'), [navigate]);
+  const [replayError, setReplayError] = useState(null);
+  const closeReplayError = useCallback(() => setReplayError(null), []);
+  const openReplay = useCallback(async (e) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    input.value = ""; // lets the same file be picked again
+    if (!file) return;
+    try {
+      const data = new Uint8Array(await file.arrayBuffer());
+      window.API.Replay.readAll(data); // throws on files that are not version 3 replays
+      setPendingReplay(file.name, data);
+      navigate("/Replay");
+    } catch (err) {
+      if (isMountedRef.current) setReplayError(t("\"{file}\" is not a valid .hbr2 replay ({error}).", { file: file.name, error: err?.message ?? err }));
+    }
+  }, [navigate]);
   const goToSandbox = useCallback(() => navigate('/CreateSandbox'), [navigate]);
 
   useEffect(() => {
@@ -203,7 +249,7 @@ function RoomList() {
       containerRef.current.scrollTop = 0;
     }
     psRef.current?.update();
-  }, [searchTerm]);
+  }, [searchTerm, listView]);
 
   useEffect(() => {
     if (!player.geo) {
@@ -223,19 +269,36 @@ function RoomList() {
             popupComponentProps={popupProps}
             closePopup={closePopup}
           />
+          {replayError && (
+            <ConfirmDialog
+              title={t("Can't open replay")}
+              message={replayError}
+              buttons={[{ label: t("Ok"), onClick: closeReplayError }]}
+              onDismiss={closeReplayError}
+            />
+          )}
           <div className="dialog">
             <div>
-              <h1>Room list</h1>
+              <h1>{t("Room list")}</h1>
               <div className="room-search">
                 <input
                   type="text"
-                  placeholder="Search room..."
+                  placeholder={t("Search room...")}
                   value={searchTerm}
                   onChange={handleSearchChange}
                 />
+                <select
+                  value={listView.maxDistance}
+                  onChange={handleMaxDistanceChange}
+                  title={t("Maximum distance")}
+                >
+                  {DISTANCE_LIMITS.map((km) => (
+                    <option key={km} value={km}>{km ? t("Up to {km} km", { km }) : t("Any distance")}</option>
+                  ))}
+                </select>
               </div>
             </div>
-            <p>Tip: Join rooms near you to reduce lag.</p>
+            <p>{t("Tip: Join rooms near you to reduce lag.")}</p>
             <div className="splitter">
               <div className="list">
                 <table className="header">
@@ -247,10 +310,10 @@ function RoomList() {
                   </colgroup>
                   <thead>
                     <tr>
-                      <td>Name</td>
-                      <td>Players</td>
-                      <td>Pass</td>
-                      <td>Distance</td>
+                      {sortableHeader("name", t("Name"))}
+                      {sortableHeader("players", t("Players"))}
+                      {sortableHeader("pass", t("Pass"))}
+                      {sortableHeader("distance", t("Distance"))}
                     </tr>
                   </thead>
                 </table>
@@ -271,7 +334,7 @@ function RoomList() {
                       {filteredRooms.length === 0 && rooms.length > 0 ? (
                         <tr>
                           <td colSpan={4} data-hook="no-results">
-                            No rooms match "{searchTerm}"
+                            {t("No rooms match the search or the distance filter.")}
                           </td>
                         </tr>
                       ) : (
@@ -292,7 +355,7 @@ function RoomList() {
               <div className="buttons">
                 <button data-hook="refresh" onClick={refresh}>
                   <i className="icon-cw"></i>
-                  <div>Refresh</div>
+                  <div>{t("Refresh")}</div>
                 </button>
                 <button
                   data-hook="join"
@@ -300,51 +363,47 @@ function RoomList() {
                   disabled={!roomSelected}
                 >
                   <i className="icon-login"></i>
-                  <div>Join Room</div>
+                  <div>{t("Join Room")}</div>
                 </button>
                 <button
                   data-hook="join-hidden"
                   onClick={handleJoinHidden}
                 >
                   <i className="icon-login"></i>
-                  <div>Link Join</div>
+                  <div>{t("Link Join")}</div>
                 </button>
                 <button data-hook="create" onClick={showCreateRoom}>
                   <i className="icon-plus"></i>
-                  <div>Create Room</div>
+                  <div>{t("Create Room")}</div>
                 </button>
+                <PluginButtons place="roomList" />
                 <div className="spacer"></div>
                 <button
                   onClick={goToSandbox}
                   data-hook="sandbox"
                 >
-                  <div>Sandbox</div>
-                </button>
-                <button
-                  onClick={goToHeadless}
-                  data-hook="headless"
-                >
-                  <div>Headless</div>
+                  <div>{t("Sandbox")}</div>
                 </button>
                 <div className="file-btn">
                   <label htmlFor="replayfile">
                     <i className="icon-play"></i>
-                    <div>Replays</div>
+                    <div>{t("Replays")}</div>
                   </label>
                   <input
                     id="replayfile"
                     type="file"
                     accept=".hbr2"
                     data-hook="replayfile"
+                    onChange={openReplay}
                   ></input>
                 </div>
                 <button onClick={handleSettings} data-hook="settings">
                   <i className="icon-cog"></i>
-                  <div>Settings</div>
+                  <div>{t("Settings")}</div>
                 </button>
                 <button onClick={goToNameForm} data-hook="changenick">
                   <i className="icon-cw"></i>
-                  <div>Change Nick</div>
+                  <div>{t("Change Nick")}</div>
                 </button>
               </div>
             </div>

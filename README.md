@@ -84,6 +84,22 @@ npm run zip:linux
 
 Creates a `.zip` archive in `../node-haxball-client-out/`.
 
+### Android release
+
+```bash
+npm run android:release
+```
+
+Builds the signed APK at `../node-haxball-client-out/node-haxball-client-android.apk`. Its version comes from `package.json` (`1.2.3` → versionCode `10203`).
+
+Signing: `android/app/build.gradle` reads `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) from `HAXBALL_KEYSTORE_PROPERTIES`, `android/keystore.properties` or `../android-signing/keystore.properties`. **Every release must be signed with the same key**: Android refuses an update signed with another one. Never commit the key.
+
+In-app updates: on start the Android app reads the release manifest (`manifestUrl` in `package.json`) and, if its `version` is newer, offers the APK at `packages.android.url`. To publish one, upload the APK to the release and make sure the manifest has:
+
+```json
+"android": { "url": "https://github.com/wxyz-abcd/node-haxball-client/releases/download/latest/node-haxball-client-android.apk" }
+```
+
 ## Project Structure
 
 ```
@@ -176,6 +192,10 @@ Theme files are stored as JSON in the `themes/` directory next to the executable
 ```
 
 See `src/themes/themes.js` for the full list of available CSS variables.
+
+### Plugins
+
+Plugins are `.js` files in the `addons/plugins` folder (**Settings → Plugins → Open folder**). Besides node-haxball's room plugins, a plugin can extend the client itself: react to the room list and to joins, add buttons and chat commands, and draw over the field. See [docs/plugins.md](docs/plugins.md).
 
 ## Contributing
 

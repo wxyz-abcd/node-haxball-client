@@ -1,6 +1,10 @@
 import { useRef, useState } from "react";
+import { getRoomSession } from '../features/game/roomSession.js';
+import { usePlayerData } from './usePlayerData.jsx';
+import { getRoomAddons } from '../features/plugins/addonStore.js';
 
 export default function useRoomCreate() {
+  const { player } = usePlayerData();
   const API = window.API;
   const { Room } = API;
   const roomRef = useRef(null);
@@ -12,6 +16,7 @@ export default function useRoomCreate() {
     setError(null);
 
     try {
+      const { plugins, libraries } = await getRoomAddons("create", player.addons);
       API.Callback.add("Wheel");
       Room.create({
         name,
@@ -22,12 +27,15 @@ export default function useRoomCreate() {
       }, {
         storage,
         renderer: null,
+        plugins,
+        libraries,
         onOpen: (room) => {
           roomRef.current = room;
           setLoading(false);
           if (onOpen) onOpen(room);
         },
         preInit: (room) => {
+          getRoomSession(room, API, player);
           roomRef.current = room;
         },
         onClose: (reason) => {

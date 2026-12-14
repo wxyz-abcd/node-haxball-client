@@ -323,25 +323,53 @@ export default function(API, params){
     gr.stroke();
   }
 
+  // Adds the part of a circle (radius r, centered at 0,0) between x0 and x1 as one closed shape.
+  // Drawing team stripes this way replaces the per-player mask: masks break Pixi's batching and
+  // add stencil passes, which made crowded rooms (15v15) cost hundreds of extra draw calls per frame.
+  function circleBandPath(gr, x0, x1, r){
+    x0 = Math.max(x0, -r);
+    x1 = Math.min(x1, r);
+    if (x1 <= x0)
+      return false;
+    const h0 = Math.sqrt(Math.max(0, r*r - x0*x0)), h1 = Math.sqrt(Math.max(0, r*r - x1*x1));
+    gr.moveTo(x0, -h0);
+    gr.lineTo(x0, h0);
+    gr.arc(0, 0, r, Math.atan2(h0, x0), Math.atan2(h1, x1), true); // lower arc, left to right
+    gr.lineTo(x1, -h1);
+    gr.arc(0, 0, r, Math.atan2(-h1, x1), Math.atan2(-h0, x0), true); // upper arc, right to left
+    gr.closePath();
+    return true;
+  }
+
+  // Square players still clip with a mask (the square stays axis-aligned while stripes rotate).
+  function setDiscMask(discInfo, useMask){
+    const { gr, mask } = discInfo;
+    if (useMask){
+      if (!mask.parent && gr.parent) gr.parent.addChildAt(mask, gr.parent.getChildIndex(gr) + 1);
+      gr.mask = mask;
+    } else {
+      gr.mask = null;
+      mask.parent?.removeChild(mask);
+    }
+  }
+
   function redrawPlayerDisc(discInfo, teamColors, disc, player) {
     const gr = discInfo.gr;
     const mask = discInfo.mask;
     const size = disc.radius * 2;
     const half = disc.radius;
     const stepWidth = size / teamColors.inner.length;
+    const overlap = Math.max(1, disc.radius * 0.125); // stripes overlap a bit so no seams show
+    const square = thisRenderer.squarePlayers;
     let x = -half;
     gr.clear();
     mask.clear();
-    if (thisRenderer.squarePlayers){
-      //gr.rect(-disc.radius,-disc.radius, 2*disc.radius, 2*disc.radius);
+    if (square){
       mask.rect(-disc.radius,-disc.radius, 2*disc.radius, 2*disc.radius);
+      mask.fill({ color: disc.color });
     }
-    else{
-      //gr.circle(0, 0, disc.radius+1);
-      mask.circle(0, 0, disc.radius);
-    }
+    setDiscMask(discInfo, square);
     gr.rotation = (3.141592653589793*teamColors.angle)/128;
-    //var stepWidth = 32/teamColors.inner.length, x=-16;
     if (thisRenderer.playerAvatarTexturePath && player.id == thisRenderer.followPlayerId) {
       loadImages(thisRenderer.playerAvatarTexturePath);
       if (discInfo.texture && discInfo.texture?.destroy && !discInfo.texture?.destroyed) discInfo.texture?.destroy();
@@ -349,7 +377,10 @@ export default function(API, params){
       gr.rotation = 0;
       const baked = bakeTextureFill(half, half);
       discInfo.texture = baked.texture;
-      gr.rect(x, -half, size, size);
+      if (square)
+        gr.rect(x, -half, size, size);
+      else
+        gr.circle(0, 0, half);
       gr.fill({
         texture: baked.texture,
         matrix: baked.matrix,
@@ -357,23 +388,48 @@ export default function(API, params){
     } else
       for (var i=0; i<teamColors.inner.length; i++){
         gr.setFillStyle(Utils.numberToColor(teamColors.inner[i]));
-        //gr.rect(x, -16, stepWidth+4, 32);
-        gr.rect(x, -half, stepWidth+(Math.max(1, disc.radius * 0.125)), size);
+        if (square)
+          gr.rect(x, -half, stepWidth+overlap, size);
+        else if (!circleBandPath(gr, x, x+stepWidth+overlap, half)){
+          x+=stepWidth;
+          continue;
+        }
         gr.fill();
         x+=stepWidth;
       };
-    if (thisRenderer.squarePlayers){
-      gr.rect(-disc.radius,-disc.radius, 2*disc.radius, 2*disc.radius);
-    }
-    else{
-      gr.circle(0, 0, disc.radius+1);
-    }
-    /*gr.stroke({
-      width: thisRenderer.discLineWidth,
-      color: player.isKicking ? 0xffffff : 0x000000
-    });*/
-    mask.fill({ color: disc.color });
   };
+
+  // Width of the name box for long names (same box the old name mask used).
+  const NAME_BOX_WIDTH = 73;
+
+  // Cuts a long name to the longest prefix that fits in the name box, instead of clipping it with a mask.
+  function fitNameText(textObj, fullText){
+    textObj.text = fullText;
+    if (textObj.width <= NAME_BOX_WIDTH)
+      return;
+    let lo = 0, hi = fullText.length;
+    while (lo < hi){
+      const mid = (lo + hi + 1) >> 1;
+      textObj.text = fullText.slice(0, mid);
+      if (textObj.width <= NAME_BOX_WIDTH) lo = mid;
+      else hi = mid - 1;
+    }
+    textObj.text = fullText.slice(0, lo);
+  }
+
+  // The avatar text only needs its circular clip mask when it is wider/taller than the disc.
+  function updateAvatarClip(discInfo, radius){
+    const { avatarText, avatarMask } = discInfo;
+    const inner = 2 * (radius - 1);
+    const needsClip = avatarText.text.length > 0 && (avatarText.width > inner || avatarText.height > inner);
+    if (needsClip){
+      if (!avatarMask.parent && avatarText.parent) avatarText.parent.addChildAt(avatarMask, avatarText.parent.getChildIndex(avatarText) + 1);
+      avatarText.mask = avatarMask;
+    } else {
+      avatarText.mask = null;
+      avatarMask.parent?.removeChild(avatarMask);
+    }
+  }
 
   function redrawHalo(){
     const grHalo = customHaloInfo.gr;
@@ -390,10 +446,16 @@ export default function(API, params){
     });
   }
 
+  // Reused every frame so the render loop does not allocate (less GC stutter).
+  var viewportGeo = { viewWidth: 0, viewHeight: 0, topPadding: 0, bottomPadding: 0 };
+  var locationIndicatorVals = { x: 0, y: 0, angle: 0 };
+
   function computeViewportGeometry(stadium, viewWidth, viewHeight, zoom){
-    var topPadding = 50 / zoom;
-    var bottomPadding = (thisRenderer.bottomPaddingPx / (thisRenderer.cssStretchFactor || 1)) / zoom;
-    return { viewWidth, viewHeight, topPadding, bottomPadding };
+    viewportGeo.viewWidth = viewWidth;
+    viewportGeo.viewHeight = viewHeight;
+    viewportGeo.topPadding = 50 / zoom;
+    viewportGeo.bottomPadding = (thisRenderer.bottomPaddingPx / (thisRenderer.cssStretchFactor || 1)) / zoom;
+    return viewportGeo;
   }
 
   function calculateLocationIndicatorValues(pos, geo) {
@@ -407,16 +469,28 @@ export default function(API, params){
     var y = origin.y+((deltaY>viewHeightBottom) ? viewHeightBottom : ((deltaY<-viewHeightTop) ? -viewHeightTop : deltaY));
     deltaX = pos.x-x;
     deltaY = pos.y-y;
-    return (deltaX*deltaX+deltaY*deltaY<=900) ? null : { x, y, angle: Math.atan2(deltaY, deltaX) };
+    if (deltaX*deltaX+deltaY*deltaY<=900)
+      return null;
+    locationIndicatorVals.x = x;
+    locationIndicatorVals.y = y;
+    locationIndicatorVals.angle = Math.atan2(deltaY, deltaX);
+    return locationIndicatorVals;
   }
 
   function _destroyDiscInfo(discInfo) {
+    // Release mask effects while both the graphics and their masks are still alive.
+    if (discInfo.gr) discInfo.gr.mask = null;
+    if (discInfo.avatarText) discInfo.avatarText.mask = null;
+    if (discInfo.playerNameText) discInfo.playerNameText.mask = null;
+
     discInfo.gr?.parent?.removeChild(discInfo.gr);
     discInfo.gr?.destroy();
     discInfo.mask?.parent?.removeChild(discInfo.mask);
     discInfo.mask?.destroy();
     discInfo.avatarText?.parent?.removeChild(discInfo.avatarText);
     discInfo.avatarText?.destroy();
+    discInfo.avatarMask?.parent?.removeChild(discInfo.avatarMask);
+    discInfo.avatarMask?.destroy();
     discInfo.playerNameText?.parent?.removeChild(discInfo.playerNameText);
     discInfo.playerNameText?.destroy();
     discInfo.playerNameMask?.parent?.removeChild(discInfo.playerNameMask);
@@ -515,7 +589,7 @@ export default function(API, params){
       else
         gr2.circle(0, 0, discObj.radius + 11);
       gr2.fill({ color: Utils.numberToColor(discObj.color) });
-      gr.mask = gr2;
+      // gr2 is only used as a mask for square players; redrawPlayerDisc attaches it when needed.
 
       playerStroke = new PIXI.Graphics();
       if (thisRenderer.squarePlayers)
@@ -541,7 +615,7 @@ export default function(API, params){
       else
         avatarMask.circle(0, 0, discObj.radius-1);
       avatarMask.fill({ color: 0xffffff });
-      avatarText.mask = avatarMask;
+      // avatarMask is attached by updateAvatarClip only when the avatar overflows the disc.
 
       const player = thisRenderer.room.getPlayer(discObj.playerId);
       playerNameText = new PIXI.Text({
@@ -563,8 +637,9 @@ export default function(API, params){
         playerNameText.anchor.set(0, 0.5);
         playerNameText.pivot.set(34, -discObj.radius * 1.65);
         playerNameMask.pivot.set(34, -discObj.radius * 1.65 + 4);
-        stage2.addChild(playerNameMask);
-        playerNameText.mask = playerNameMask;
+        // Long names used to be clipped by this mask; now the text itself is cut to fit
+        // (fitNameText), so the mask is never attached or drawn. It is kept as the "long name" flag.
+        fitNameText(playerNameText, player.name);
       } else {
         playerNameText.anchor.set(0.5);
         playerNameText.pivot.set(0, -discObj.radius * 1.65);
@@ -573,9 +648,7 @@ export default function(API, params){
       stage2.removeChild(gr);
       playerContainer.addChild(gr);
       nameContainer.addChild(playerNameText);
-      playerContainer.addChild(gr2);
       playerContainer.addChild(avatarText);
-      playerContainer.addChild(avatarMask);
       playerContainer.addChild(playerStroke);
     }
     // cache prop is an obj with general disc data, such as radius, etc.
@@ -606,12 +679,16 @@ export default function(API, params){
     stage = new Container();
     stage.x = params.canvas.width/2;
     stage.y = params.canvas.height/2;
-    stage2 = new Container();
+    // Render groups: stage2 (field + players) and stage3 (overlay) move with the camera every frame.
+    // As plain containers, that forced Pixi to recompute and repack every child (all segments,
+    // background, players) each frame. As render groups, moving them only updates one GPU transform,
+    // and children that did not move are not touched.
+    stage2 = new Container({ isRenderGroup: true });
     stage2.scale.set(scale, scale);
     stage2.x = -origin.x;
     stage2.y = -origin.y;
     stage.addChild(stage2);
-    stage3 = new Container();
+    stage3 = new Container({ isRenderGroup: true });
     stage3.x = -origin.x;
     stage3.y = -origin.y;
     nameContainer = new Container();
@@ -981,7 +1058,7 @@ export default function(API, params){
       });
       fpsText.x = -params.canvas.width/2 + 20;
       fpsText.y = -params.canvas.height/2 + 20;
-      fpsText.visible = thisRenderer.showFPS;
+      fpsText.visible = thisRenderer.showFPS && !hudHidden;
       stage.addChild(fpsText);
 
       inputLagText = new Text({
@@ -996,10 +1073,10 @@ export default function(API, params){
       });
       inputLagText.x = -params.canvas.width/2 + 20;
       inputLagText.y = -params.canvas.height/2 + 40;
-      inputLagText.visible = thisRenderer.showInputLag;
+      inputLagText.visible = thisRenderer.showInputLag && !hudHidden;
       stage.addChild(inputLagText);
 
-      var netGraphVisible = thisRenderer.showNetGraph && !thisRenderer.room?.isHost;
+      var netGraphVisible = thisRenderer.showNetGraph && !thisRenderer.room?.isHost && !hudHidden;
 
       netPingText = new Text({
         text: "Ping: -- ms",
@@ -1060,23 +1137,26 @@ export default function(API, params){
     thisRenderer.room && (typeof PIXI!="undefined") && regenerateNecessaryObjects(PIXI, thisRenderer.room);
   }
 
-  function updateLocationIndicators(roomState, geo){
-    function updateLocationIndicator(id, disc){
-      var gr = locationIndicatorInfo[id];
-      if (!gr)
-        return;
-      var vals = disc && calculateLocationIndicatorValues(disc.pos, geo);
-      if (vals){
-        gr.x = vals.x;
-        gr.y = vals.y;
-        gr.rotation = vals.angle;
-        gr.visible = true;
-      }
-      else
-        gr.visible = false;
+  function updateLocationIndicator(id, disc, geo){
+    var gr = locationIndicatorInfo[id];
+    if (!gr)
+      return;
+    var vals = disc && calculateLocationIndicatorValues(disc.pos, geo);
+    if (vals){
+      gr.x = vals.x;
+      gr.y = vals.y;
+      gr.rotation = vals.angle;
+      gr.visible = true;
     }
-    updateLocationIndicator("ball", roomState.gameState.physicsState.discs[0]);
-    roomState.players.forEach((player)=>updateLocationIndicator(player.id, player.disc));
+    else
+      gr.visible = false;
+  }
+
+  function updateLocationIndicators(roomState, geo){
+    updateLocationIndicator("ball", roomState.gameState.physicsState.discs[0], geo);
+    const players = roomState.players;
+    for (let i = 0; i < players.length; i++)
+      updateLocationIndicator(players[i].id, players[i].disc, geo);
   }
 
   function addText(textObj){
@@ -1172,6 +1252,13 @@ export default function(API, params){
     stage3.y = -origin.y;
   }
 
+  // Mutate the cache in place instead of allocating a new object per disc per frame.
+  function setDiscCache(discInfo, disc){
+    const cache = discInfo.cache || (discInfo.cache = { color: 0, radius: 0 });
+    cache.color = disc.color;
+    cache.radius = disc.radius;
+  }
+
   function update(roomState, geo){
     const { discs, joints, segments } = roomState.gameState.physicsState;
     if (!customDiscInfo)
@@ -1242,7 +1329,7 @@ export default function(API, params){
         if (!discInfo.cache || discInfo.cache.color !== disc.color || discInfo.cache.radius !== disc.radius){
           redrawDisc({gr, disc});
         }
-        discInfo.cache = { color: disc.color, radius: disc.radius };
+        setDiscCache(discInfo, disc);
         return;
       }
 
@@ -1260,12 +1347,7 @@ export default function(API, params){
       const teamColors = showTeamColors ? roomState.teamColors[player.team.id] : defaultTeamColors[player.team.id];
 
       const usingTexture = !!playerAvatarTexturePath && player.id === followPlayerId;
-      if (usingTexture){
-        if (avatarText.visible) avatarText.visible = false;
-        if (avatarMask.visible) avatarMask.visible = false;
-      } else {
-        if (!avatarText.visible) avatarText.visible = true;
-        if (!avatarMask.visible) avatarMask.visible = true;
+      if (!usingTexture){
         const avatarStr = showAvatars ? (player.avatar || player.avatarNumber) : player.avatarNumber;
         const textCache = discInfo.textCache || (discInfo.textCache = {});
         if (textCache.avatar !== avatarStr || textCache.avatarColor !== teamColors.text || radiusChanged) {
@@ -1274,16 +1356,22 @@ export default function(API, params){
           avatarText.style.fontSize = disc.radius+1;
           textCache.avatar = avatarStr;
           textCache.avatarColor = teamColors.text;
+          updateAvatarClip(discInfo, disc.radius);
         }
         avatarText.x = pos.x;
         avatarText.y = pos.y;
       }
+      // Empty text is not drawn either; its mask must also become inactive.
+      const avatarVisible = !usingTexture && avatarText.text.length > 0;
+      if (avatarText.visible !== avatarVisible) avatarText.visible = avatarVisible;
+      if (avatarMask.visible !== avatarVisible) avatarMask.visible = avatarVisible;
 
       if (!currentPlayerDistinction || player.id !== followPlayerId) {
         const nameStr = showPlayerIds ? `[${player.id}] ${player.name}` : player.name;
         const textCache = discInfo.textCache || (discInfo.textCache = {});
         if (textCache.name !== nameStr) {
-          playerNameText.text = nameStr;
+          if (playerNameMask) fitNameText(playerNameText, nameStr); // long-name box
+          else playerNameText.text = nameStr;
           textCache.name = nameStr;
         }
         playerNameText.x = pos.x;
@@ -1299,6 +1387,9 @@ export default function(API, params){
           textCache.name = "";
         }
       }
+      const nameVisible = playerNameText.text.length > 0;
+      if (playerNameText.visible !== nameVisible) playerNameText.visible = nameVisible;
+      if (playerNameMask && playerNameMask.visible !== nameVisible) playerNameMask.visible = nameVisible;
 
       const chatIndicator = chatIndicatorInfo[player.id];
       if (chatIndicator.active && showChatIndicators){
@@ -1333,7 +1424,7 @@ export default function(API, params){
         discInfo.texturePath = playerAvatarTexturePath;
       }
 
-      discInfo.cache = { color: disc.color, radius: disc.radius };
+      setDiscCache(discInfo, disc);
     });
 
     joints.forEach((joint, id)=>{
@@ -1390,22 +1481,58 @@ export default function(API, params){
 
   var needsRecenter = false;
 
+  // The parent's size is cached and refreshed by a ResizeObserver. Calling
+  // getBoundingClientRect() every frame forced a synchronous layout whenever React had
+  // touched the DOM (chat, player list...), which caused random frame-time spikes.
+  var parentSizeEl = null, parentSizeObserver = null, cachedParentWidth = 0, cachedParentHeight = 0;
+  var canvasDims = { width: 0, height: 0 };
+
+  function _readParentSize(){
+    var rect = parentSizeEl.getBoundingClientRect();
+    cachedParentWidth = Math.round(rect.width);
+    cachedParentHeight = Math.round(rect.height);
+  }
+
+  function _trackParentSize(el){
+    if (el === parentSizeEl)
+      return;
+    parentSizeObserver?.disconnect();
+    parentSizeEl = el;
+    _readParentSize();
+    parentSizeObserver = new ResizeObserver(function(){
+      if (parentSizeEl) _readParentSize(); // layout is already clean inside RO callbacks
+    });
+    parentSizeObserver.observe(el);
+  }
+
+  function _untrackParentSize(){
+    parentSizeObserver?.disconnect();
+    parentSizeObserver = null;
+    parentSizeEl = null;
+  }
+
   function resizeCanvas(){
     var { canvas } = params;
-    if (!canvas.parentElement)
-      return { width: rendererObj.width, height: rendererObj.height };
-    
-    var rect = canvas.parentElement.getBoundingClientRect();
-    var parentWidth = Math.round(rect.width);
-    var parentHeight = Math.round(rect.height);
-    
+    if (!canvas.parentElement){
+      canvasDims.width = rendererObj.width;
+      canvasDims.height = rendererObj.height;
+      return canvasDims;
+    }
+
+    _trackParentSize(canvas.parentElement);
+    var parentWidth = cachedParentWidth;
+    var parentHeight = cachedParentHeight;
+
     var logicalWidth = parentWidth;
     var logicalHeight = parentHeight;
 
-    const isBorderless = thisRenderer.displayMode === 'borderless';
+    // A target resolution is drawn and then stretched to fill the screen. On desktop that is the
+    // borderless display mode; without an NW.js window (Android) it is the only way to use one.
+    const isDesktopWindow = typeof window.nw !== 'undefined';
+    const isStretched = isDesktopWindow ? thisRenderer.displayMode === 'borderless' : true;
     const targetRes = thisRenderer.resolution;
 
-    if (isBorderless && targetRes && targetRes !== 'native' && targetRes !== 'custom') {
+    if (isStretched && targetRes && targetRes !== 'native' && targetRes !== 'custom') {
       const parts = targetRes.split('x');
       const w = Number(parts[0]), h = Number(parts[1]);
       if (!isNaN(w) && !isNaN(h) && w > 0 && h > 0) {
@@ -1416,6 +1543,11 @@ export default function(API, params){
     thisRenderer.cssStretchFactor = parentHeight / logicalHeight;
 
     var expectedResolution = window.devicePixelRatio * thisRenderer.resolutionScale;
+    // Off the desktop, never draw more pixels than the screen shows: a phone asked for 1920x1080
+    // would otherwise render 1920x1080 × devicePixelRatio and drop to a few FPS.
+    if (!isDesktopWindow) {
+      expectedResolution *= Math.min(1, parentWidth / logicalWidth, parentHeight / logicalHeight);
+    }
     var expectedPhysicalWidth = Math.round(logicalWidth * expectedResolution);
     var expectedPhysicalHeight = Math.round(logicalHeight * expectedResolution);
     
@@ -1460,7 +1592,9 @@ export default function(API, params){
         needsRecenter = false;
       }
     }
-    return { width: logicalWidth, height: logicalHeight };
+    canvasDims.width = logicalWidth;
+    canvasDims.height = logicalHeight;
+    return canvasDims;
   }
 
   function updateHalo(roomState){
@@ -1529,12 +1663,32 @@ export default function(API, params){
     renderNetGraphBars();
   }
 
+  // The FPS, input lag and network HUD: shown as the settings say, unless a plugin hides it.
+  var hudHidden = false;
+  function applyHudVisibility(){
+    if (fpsText) fpsText.visible = thisRenderer.showFPS && !hudHidden;
+    if (inputLagText) inputLagText.visible = thisRenderer.showInputLag && !hudHidden;
+    var netGraphVisible = thisRenderer.showNetGraph && !thisRenderer.room?.isHost && !hudHidden;
+    if (netPingText) netPingText.visible = netGraphVisible;
+    if (netGraphGfx) netGraphGfx.visible = netGraphVisible;
+    if (netLossText) netLossText.visible = false;
+  }
+
+  // Used by client plugins (app.hideHud): hides the HUD without changing the player's settings.
+  this.setHudHidden = function(hidden){
+    hidden = !!hidden;
+    if (hidden === hudHidden) return;
+    hudHidden = hidden;
+    applyHudVisibility();
+  };
+
   function handleNetPingChange(raw, median, max){
     netMedianPing = median;
     netMaxPingValue = max;
     netHistory.push(raw);
     if (netHistory.length > NET_GRAPH_SAMPLES) netHistory.shift();
     refreshNetHud();
+    params.onPingChange?.(raw, median, max);
   }
 
   this.initialize = function(){
@@ -1635,6 +1789,7 @@ export default function(API, params){
     locationIndicatorInfo = null;
     chatIndicatorInfo = null;
     _stopCustomLoop();
+    _untrackParentSize();
     thisRenderer.resizeObserver?.disconnect();
     thisRenderer.resizeObserver = null;
   };
@@ -1644,8 +1799,11 @@ export default function(API, params){
   const RenderResult = {
     skipped: 0,
     rendered: 1,
-    blocked: 2,
+    blocked: 2,     // WebGPU: waiting for onSubmittedWorkDone, the promise restarts the loop
   };
+  // How long to wait before re-checking when there is nothing to draw (lobby, game stopped...).
+  // Spinning the loop there just burned a full CPU core for nothing.
+  const IDLE_RETRY_MS = 8;
 
   function _resetFrameThrottleState() {
     framesInFlight = 0;
@@ -1661,7 +1819,9 @@ export default function(API, params){
     framesInFlight = Math.max(0, framesInFlight - 1);
     if (renderBlockedByGPU && isLoopRunning) {
       renderBlockedByGPU = false;
-      messageChannel.port2.postMessage(null);
+      // Go through _postToLoop so the messagePending guard is respected; posting directly
+      // could start a second, parallel loop chain (double CPU usage, broken frame pacing).
+      _postToLoop();
     }
   }
 
@@ -1753,18 +1913,18 @@ export default function(API, params){
     return RenderResult.rendered;
   }
 
-  var messageChannel = new MessageChannel();
+  var messageChannel = null;
   var isLoopRunning = false;
   var targetFrameTime = 0;
   var messagePending = false;
 
   function _postToLoop() {
-    if (messagePending) return;
+    if (messagePending || !messageChannel) return;
     messagePending = true;
     messageChannel.port2.postMessage(null);
   }
 
-  messageChannel.port1.onmessage = async function() {
+  function _onLoopMessage() {
     messagePending = false;
     if (!isLoopRunning) return;
     if (customLoopId != null) {
@@ -1806,10 +1966,17 @@ export default function(API, params){
     }
     if (renderResult === RenderResult.blocked)
       return;
+    if (renderResult === RenderResult.skipped) {
+      customLoopId = setTimeout(() => {
+        customLoopId = null;
+        if (isLoopRunning) _postToLoop();
+      }, IDLE_RETRY_MS);
+      return;
+    }
 
     // Continue the loop
     _postToLoop();
-  };
+  }
 
   function _scheduleNextTick() {
     if (!isLoopRunning) return;
@@ -1835,6 +2002,10 @@ export default function(API, params){
   function _startCustomLoop() {
     if (isLoopRunning) return;
     _resetFrameThrottleState();
+    // A fresh channel each start: _stopCustomLoop closes the ports, so reusing the old one
+    // would make a re-initialized renderer silently never draw.
+    messageChannel = new MessageChannel();
+    messageChannel.port1.onmessage = _onLoopMessage;
     isLoopRunning = true;
     _scheduleNextTick();
   }
@@ -1846,8 +2017,12 @@ export default function(API, params){
       clearTimeout(customLoopId);
       customLoopId = null;
     }
-    messageChannel.port1.close();
-    messageChannel.port2.close();
+    if (messageChannel) {
+      messageChannel.port1.onmessage = null;
+      messageChannel.port1.close();
+      messageChannel.port2.close();
+      messageChannel = null;
+    }
   }
 
   this.render = function(){ // render logic here. called inside requestAnimationFrame callback
@@ -1870,6 +2045,14 @@ export default function(API, params){
 
   this.fps = function(){
     return 1/spf;
+  };
+
+  // Which graphics backend actually ended up running (used by the benchmark report).
+  this.getBackendName = function(){
+    if (!rendererObj) return null;
+    if (rendererObj.gpu) return "webgpu";
+    if (rendererObj.gl) return "webgl" + (rendererObj.context?.webGLVersion ?? "");
+    return "unknown";
   };
 
   // you can keep track of changes using these callbacks, and apply them in your render logic:
@@ -1934,18 +2117,10 @@ export default function(API, params){
         _regenerateNecessaryObjects();
         break;
       case "showFPS":
-        if (fpsText) fpsText.visible = newValue;
-        break;
       case "showInputLag":
-        if (inputLagText) inputLagText.visible = newValue;
+      case "showNetGraph":
+        applyHudVisibility();
         break;
-      case "showNetGraph":{
-        var netGraphVisible = newValue && !thisRenderer.room?.isHost;
-        if (netPingText) netPingText.visible = netGraphVisible;
-        if (netGraphGfx) netGraphGfx.visible = netGraphVisible;
-        if (netLossText) netLossText.visible = false;
-        break;
-      }
       case "resolutionScale":
         if (rendererObj) {
             rendererObj.resolution = window.devicePixelRatio * newValue;
@@ -1981,6 +2156,15 @@ export default function(API, params){
 
   this.onTimeIsUp = function(customData){ // Pi ()
     addText(textInfo.timeUp);
+  };
+
+  // Map coordinates -> pixels inside the canvas element (CSS px), as drawn in the last frame.
+  // Used by plugin overlays (clientPlugins.js) to draw over the field.
+  this.mapToCanvas = function(x, y){
+    if (!stage2 || !rendererObj) return null;
+    var p = stage2.toGlobal({x: x, y: y});
+    var el = params.canvas;
+    return { x: p.x * el.clientWidth / rendererObj.screen.width, y: p.y * el.clientHeight / rendererObj.screen.height };
   };
 
   this.zoomIn = function(pixelCoordX, pixelCoordY, zoomCoeff){

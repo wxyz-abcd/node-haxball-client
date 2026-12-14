@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', "src/features/game/renderer.js"]),
+  globalIgnores(["dist", "android", "src/features/game/renderer.js", "public/addons"]),
   {
     files: ['**/*.{js,jsx}'],
     extends: [

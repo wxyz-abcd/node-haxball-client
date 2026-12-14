@@ -1,7 +1,9 @@
 import { useState } from "react"
 import { downloadFile } from "../../../../utils/downloadFile.js";
+import { t, useT } from "../../../../i18n/index.js";
 
 function StadiumPickPopup({ room, showPopup }) {
+  useT();
     const [stadiumSelected, setStadiumSelected] = useState(null);
     const [indexSelected, setIndexSelected] = useState(null);
     const [stadiumList, setStadiumList] = useState([]);
@@ -109,23 +111,23 @@ function StadiumPickPopup({ room, showPopup }) {
 
 return (
     <div className="dialog pick-stadium-view">
-        <h1>Pick a stadium</h1>
+        <h1>{t("Pick a stadium")}</h1>
         <div className="splitter">
-            <div className="list ps">
+            <div className="list thin-scrollbar">
                 {stadiumList.map((stadium, index) =>
                     <div onClick={() => handleClick(stadium, index)} className={`${index > 9 ? "elem custom" : "elem"} ${indexSelected == index ? "selected" : ""}`}>{stadium.name}</div>
                 )}
             </div>
             <div className="buttons">
-                <button onClick={handlePick} data-hook="pick" disabled={!stadiumSelected}>Pick</button>
-                <button onClick={handleDelete} data-hook="delete" disabled={!stadiumSelected?.isCustom}>Delete</button>
+                <button onClick={handlePick} data-hook="pick" disabled={!stadiumSelected}>{t("Pick")}</button>
+                <button onClick={handleDelete} data-hook="delete" disabled={!stadiumSelected?.isCustom}>{t("Delete")}</button>
                 <div className="file-btn">
-                    <label htmlFor={'stadfile'}>Load</label>
+                    <label htmlFor={'stadfile'}>{t("Load")}</label>
                     <input onChange={fileSumbit} id="stadfile" type="file" accept=".hbs,.json,.json5" data-hook="file"></input>
                 </div>
-                <button onClick={handleExport} data-hook="export" disabled={!stadiumSelected}>Export</button>
+                <button onClick={handleExport} data-hook="export" disabled={!stadiumSelected}>{t("Export")}</button>
                 <div className="spacer"></div>
-                <button onClick={() => showPopup(null)} data-hook="cancel">Cancel</button>
+                <button onClick={() => showPopup(null)} data-hook="cancel">{t("Cancel")}</button>
             </div>
         </div>
     </div>

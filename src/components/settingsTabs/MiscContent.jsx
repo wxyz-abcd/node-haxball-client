@@ -3,6 +3,7 @@ import LanguageSelector from "./MiscComponents/LanguageSelector";
 import AuthSetter from "./MiscComponents/AuthSetter";
 import AvatarSelector from "./MiscComponents/AvatarSelector";
 import { languageLoaders } from "../../utils/languageLoaders";
+import { setLanguage } from "../../i18n/index.js";
 
 export default function MiscContent({ player, setPlayerField, roomRef }) {
   const selectedFlag = (flag) => {
@@ -29,6 +30,7 @@ export default function MiscContent({ player, setPlayerField, roomRef }) {
       const language = module.default;
       window.API.Language.current = new language(window.API);
       setPlayerField("language", lang);
+      setLanguage(lang);
     });
   };
   const selectedAvatar = (path) => {

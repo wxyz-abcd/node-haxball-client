@@ -6,8 +6,20 @@ import SelectOption from "../SelectOption";
 import playerDefaultValues from "../../hooks/PlayerDataDefaultValues";
 
 import { getSupportedResolutions } from "../../utils/screenResolution";
+import { t, useT } from "../../i18n/index.js";
+
+const STRETCHED_RESOLUTIONS = [
+  { label: "Native", value: "native" },
+  { label: "800x600 (4:3)", value: "800x600" },
+  { label: "1024x768 (4:3)", value: "1024x768" },
+  { label: "1280x960 (4:3)", value: "1280x960" },
+  { label: "1280x1024 (5:4)", value: "1280x1024" },
+  { label: "1280x720 (16:9)", value: "1280x720" },
+  { label: "1920x1080 (16:9)", value: "1920x1080" },
+];
 
 export default function VideoContent({ player, setPlayerField, roomRef }) {
+  useT();
   const [playerCopy, setPlayerCopy] = useState(player);
   const [commonResolutions, setCommonResolutions] = useState([]);
   const [resNotification, setResNotification] = useState(null);
@@ -36,6 +48,11 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
   }, []);
 
   useEffect(() => {
+    if (typeof window.nw === "undefined") {
+      // No desktop window (Android): resolutions to stretch to the screen.
+      setCommonResolutions(STRETCHED_RESOLUTIONS);
+      return;
+    }
     const fetchRes = async () => {
       try {
         const fs = window.require("fs");
@@ -126,6 +143,8 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
     }));
   };
 
+  // Display mode only applies to the NW.js desktop window; elsewhere a resolution is always stretched.
+  const isDesktopWindow = typeof window.nw !== "undefined";
   const currentResolutionValue = playerCopy.renderer.resolution || "native";
 
   const isWindows = typeof window.process !== 'undefined' && window.process.platform === 'win32';
@@ -166,22 +185,24 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
           >✕</span>
         </div>
       )}
+      {isDesktopWindow && (
       <SelectOption
-        title={"Display Mode"}
+        title={t("Display Mode")}
         value={playerCopy.renderer.displayMode || "windowed"}
-        options={displayModeOptions}
+        options={displayModeOptions.map((o) => ({ ...o, label: t(o.label) }))}
         defaultValue={playerCopy.renderer.displayMode}
         onChange={(value) => rendererChanged("displayMode", value)}
       />
+      )}
       <SelectOption
-        title={"Resolution"}
+        title={t("Resolution")}
         value={currentResolutionValue}
-        options={commonResolutions}
+        options={commonResolutions.map((o) => ({ ...o, label: o.value === "native" ? t("Native") : o.label }))}
         defaultValue={playerCopy.renderer.resolution}
         onChange={(value) => rendererChanged("resolution", value)}
       />
       <NumericInput
-        title={"FPS Limit (0 = unlimited)"}
+        title={t("FPS Limit (0 = unlimited)")}
         min={0}
         max={1000}
         value={playerCopy.renderer.targetFPS ?? playerDefaultValues.renderer.targetFPS}
@@ -189,7 +210,7 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
         onChange={(value) => rendererChanged("targetFPS", value)}
       />
       <NumericInput
-        title={"Disc line width"}
+        title={t("Disc line width")}
         min={0}
         max={100}
         step={1}
@@ -198,7 +219,7 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
         onChange={(value) => rendererChanged("discLineWidth", value)}
       />
       <NumericInput
-        title={"General line width"}
+        title={t("General line width")}
         min={0}
         max={100}
         step={1}
@@ -207,7 +228,7 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
         onChange={(value) => rendererChanged("generalLineWidth", value)}
       />
       <SliderOption
-        title={"Resolution scale"}
+        title={t("Resolution scale")}
         min={0.1}
         max={1}
         step={0.1}
@@ -216,74 +237,81 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
         onChange={(value) => rendererChanged("resolutionScale", value)}
       />
       <Toggle
-        title={"Use WebGPU"}
+        title={t("Use WebGPU")}
         value={playerCopy.renderer.webGPU}
         defaultValue={playerDefaultValues.renderer.webGPU}
         onChange={(value) => rendererChanged("webGPU", value)}
       />
       <Toggle
-        title={"Custom team colors enabled"}
+        title={t("Custom team colors enabled")}
         value={playerCopy.renderer.showTeamColors}
         defaultValue={playerDefaultValues.renderer.showTeamColors}
         onChange={(value) => rendererChanged("showTeamColors", value)}
       />
       <Toggle
-        title={"Show chat indicators"}
+        title={t("Show chat indicators")}
         value={playerCopy.renderer.showChatIndicators}
         defaultValue={playerDefaultValues.renderer.showChatIndicators}
         onChange={(value) => rendererChanged("showChatIndicators", value)}
       />
       <Toggle
-        title={"Show player avatars"}
+        title={t("Show player avatars")}
         value={playerCopy.renderer.showAvatars}
         defaultValue={playerDefaultValues.renderer.showAvatars}
         onChange={(value) => rendererChanged("showAvatars", value)}
       />
       <Toggle
-        title={"Show FPS counter"}
+        title={t("Show FPS counter")}
         value={playerCopy.renderer.showFPS ?? playerDefaultValues.renderer.showFPS}
         defaultValue={playerDefaultValues.renderer.showFPS}
         onChange={(value) => rendererChanged("showFPS", value)}
       />
       <Toggle
-        title={"Show Input Lag"}
+        title={t("Show Input Lag")}
         value={playerCopy.renderer.showInputLag ?? playerDefaultValues.renderer.showInputLag}
         defaultValue={playerDefaultValues.renderer.showInputLag}
         onChange={(value) => rendererChanged("showInputLag", value)}
       />
       <Toggle
-        title={"Show Network Graph (ping/packet loss)"}
+        title={t("Show Network Graph (ping/packet loss)")}
         value={playerCopy.renderer.showNetGraph ?? playerDefaultValues.renderer.showNetGraph}
         defaultValue={playerDefaultValues.renderer.showNetGraph}
         onChange={(value) => rendererChanged("showNetGraph", value)}
       />
       <Toggle
-        title={"Always hide on mouse move"}
+        title={t("Always hide on mouse move")}
         value={playerCopy.chat.alwaysHide ?? playerDefaultValues.chat.alwaysHide}
         defaultValue={playerDefaultValues.chat.alwaysHide}
         onChange={(value) => chatChanged("alwaysHide", value)}
       />
       <Toggle
-        title={"Never hide chat"}
+        title={t("Never hide chat")}
         value={playerCopy.chat.neverHide ?? playerDefaultValues.chat.neverHide}
         defaultValue={playerDefaultValues.chat.neverHide}
         onChange={(value) => chatChanged("neverHide", value)}
       />
       <Toggle
-        title={"Never hide cursor"}
+        title={t("Never hide cursor")}
         value={playerCopy.cursor.neverHide ?? playerDefaultValues.cursor.neverHide}
         defaultValue={playerDefaultValues.cursor.neverHide}
         onChange={(value) => cursorChanged("neverHide", value)}
       />
       <Toggle
-        title={"Immediate render"}
-        help={"This setting reduces input lag when your FPS are capped (FPS Limit > 0), by rendering immediately on input instead of waiting for the next scheduled frame. Has no effect if you play uncapped. Not recommended above ~100 FPS, since forcing extra renders can break frame pacing and cause stutter."}
+        title={t("Immediate render")}
+        help={t("This setting reduces input lag when your FPS are capped (FPS Limit > 0), by rendering immediately on input instead of waiting for the next scheduled frame. Has no effect if you play uncapped. Not recommended above ~100 FPS, since forcing extra renders can break frame pacing and cause stutter.")}
         value={playerCopy.renderer.immediateRender ?? playerDefaultValues.renderer.immediateRender}
         defaultValue={playerDefaultValues.renderer.immediateRender}
         onChange={(value) => rendererChanged("immediateRender", value)}
       />
+      <Toggle
+        title={t("Fast extrapolation")}
+        help={t("Reuses the predicted game physics between frames instead of recomputing it every frame. Gives much higher FPS in crowded rooms, especially as a client with high ping. Same result as without it. Takes effect when you join or create the next room.")}
+        value={playerCopy.renderer.extrapolationCache ?? playerDefaultValues.renderer.extrapolationCache}
+        defaultValue={playerDefaultValues.renderer.extrapolationCache}
+        onChange={(value) => rendererChanged("extrapolationCache", value)}
+      />
       <SliderOption
-        title={"Chat opacity"}
+        title={t("Chat opacity")}
         min={0.5}
         max={1}
         step={0.01}
@@ -292,7 +320,7 @@ export default function VideoContent({ player, setPlayerField, roomRef }) {
         onChange={(value) => chatChanged("opacity", value)}
       />
       <SliderOption
-        title={"Chat height"}
+        title={t("Chat height")}
         min={0}
         max={400}
         step={1}

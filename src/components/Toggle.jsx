@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { t, useT } from "../i18n/index.js";
 
 export default function Toggle({ title, help, value, onChange, defaultValue }) {
+  useT();
   const [showHelp, setShowHelp] = useState(false);
 
   const restart = (e) => {
@@ -76,7 +78,7 @@ export default function Toggle({ title, help, value, onChange, defaultValue }) {
             color: "#888",
           }}
         >
-          Reset
+          {t("Reset")}
         </a>
       )}
     </div>

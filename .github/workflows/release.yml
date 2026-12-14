@@ -1,0 +1,154 @@
+# Publishes a release when a version tag is pushed:
+#   1. bump "version" in package.json and commit
+#   2. git tag v<version> && git push origin v<version>
+#
+# Builds Windows, Linux and Android, then uploads them to:
+#   - the "v<version>" release (history), and
+#   - the "latest" release, which the in-app updaters read. Its URLs are fixed in every installed
+#     app (package.json manifestUrl), so it keeps that tag and those file names; manifest.json is
+#     uploaded last so no app sees the new version before its files are there.
+# Pre-release versions (v2.1.0-beta.1) only get their own release, not "latest".
+#
+# Secrets (Android signing; every release must use the same key or Android refuses the update):
+#   ANDROID_KEYSTORE_BASE64  base64 of the release .jks
+#   ANDROID_KEYSTORE_PASSWORD  its store/key password
+#   ANDROID_KEY_ALIAS  the key alias
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 24 # Capacitor 9 needs Node 24+
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches package.json
+        run: node scripts/release-manifest.js check-tag "$GITHUB_REF_NAME"
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: node scripts/release-manifest.js set-repo "$env:GITHUB_REPOSITORY"
+      - run: npm run zip:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win
+          path: ${{ runner.workspace }}/node-haxball-client-out/node-haxball-client-win.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: node scripts/release-manifest.js set-repo "$GITHUB_REPOSITORY"
+      - run: npm run zip:linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: ${{ runner.workspace }}/node-haxball-client-out/node-haxball-client-linux.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  android:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: node scripts/release-manifest.js set-repo "$GITHUB_REPOSITORY"
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Missing Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS)"
+            exit 1
+          fi
+          dir="$RUNNER_TEMP/android-signing"
+          mkdir -p "$dir"
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$dir/release.jks"
+          printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" > "$dir/keystore.properties"
+          echo "HAXBALL_KEYSTORE_PROPERTIES=$dir/keystore.properties" >> "$GITHUB_ENV"
+      - run: chmod +x android/gradlew
+      - run: npm run android:release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: ${{ runner.workspace }}/node-haxball-client-out/node-haxball-client-android.apk
+          if-no-files-found: error
+      - name: Remove signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/android-signing"
+
+  publish:
+    needs: [windows, linux, android]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Manifest
+        run: |
+          node scripts/release-manifest.js set-repo "$GITHUB_REPOSITORY"
+          node scripts/release-manifest.js manifest release/manifest.json
+          cat release/manifest.json
+          ls -la release
+      - name: Version release
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" release/* --title "node-haxball-client $GITHUB_REF_NAME" \
+            --generate-notes --latest=false $prerelease
+      - name: Update "latest" (read by the in-app updaters)
+        if: ${{ !contains(github.ref_name, '-') }}
+        run: |
+          if ! gh release view latest > /dev/null 2>&1; then
+            gh release create latest --title "Latest" --notes "Always the newest version. The apps update from here." --target "$GITHUB_SHA"
+          fi
+          gh release upload latest release/node-haxball-client-win.zip release/node-haxball-client-linux.zip \
+            release/node-haxball-client-android.apk --clobber
+          gh release upload latest release/manifest.json --clobber
+          gh release edit latest --notes "Always the newest version ($GITHUB_REF_NAME). The apps update from here."

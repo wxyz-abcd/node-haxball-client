@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { setActualDisplayResolution, restoreActualDisplayResolution, restoreActualDisplayResolutionSync } from "../utils/screenResolution";
 import { usePlayerData } from "./usePlayerData";
+import { t } from "../i18n/index.js";
 
 export function useWindowSettings() {
   const [nativeResolution, setNativeResolution] = useState(null);
@@ -74,7 +75,7 @@ export function useWindowSettings() {
           win.setPosition("center");
           isChangingRef.current = true;
           displayStateRef.current = 'desktop';
-          window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: `Window resized to ${width}x${height}` } }));
+          window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: t("Window resized to {size}", { size: `${width}x${height}` }) } }));
           restoreActualDisplayResolution().finally(()=> { setTimeout(() => { isChangingRef.current = false; }, 500); }).catch(()=>null);
         } else if (currentMode === 'exclusive') {
           console.log(`[Resolution] Exclusive mode: changing display to ${width}x${height}`);
@@ -88,13 +89,13 @@ export function useWindowSettings() {
               setTimeout(() => {
                 win.resizeTo(width, height);
                 win.enterFullscreen();
-                window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: `Hardware resolution changed to ${width}x${height}` } }));
+                window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: t("Hardware resolution changed to {size}", { size: `${width}x${height}` }) } }));
                 isChangingRef.current = false;
               }, 150);
             })
             .catch((err) => {
               console.error(`[Resolution] Display change failed:`, err.message);
-              window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: false, message: `Hardware mode failed: ${err.message}` } }));
+              window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: false, message: t("Hardware mode failed: {error}", { error: err.message }) } }));
               isChangingRef.current = false;
             });
         } else if (currentMode === 'borderless') {
@@ -106,7 +107,7 @@ export function useWindowSettings() {
           restoreActualDisplayResolution().catch(()=>null).finally(() => {
             setTimeout(() => {
               win.enterFullscreen();
-              window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: `Borderless Scaling set to ${width}x${height}` } }));
+              window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: t("Borderless scaling set to {size}", { size: `${width}x${height}` }) } }));
               isChangingRef.current = false;
             }, 250); // Settle delay
           });
@@ -122,7 +123,7 @@ export function useWindowSettings() {
         }
         isChangingRef.current = true;
         displayStateRef.current = 'desktop';
-        window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: 'Restored native resolution' } }));
+        window.dispatchEvent(new CustomEvent('resolution-result', { detail: { success: true, message: t("Restored native resolution") } }));
         restoreActualDisplayResolution().finally(()=> { setTimeout(() => { isChangingRef.current = false; }, 500); }).catch(()=>null);
     }
     

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { usePlayerData } from './usePlayerData';
+import { getRoomSession } from '../features/game/roomSession.js';
+import { getRoomAddons } from '../features/plugins/addonStore.js';
 const ConnectionStateMessages = {
   [-1]: 'Trying reverse connection...',
   [0]: 'Connecting to master...',
@@ -58,6 +60,8 @@ export default function useRoomJoin() {
       const geo = player.geo || await Utils.getGeo();
       setPlayerField('geo', geo);
       const token = recaptchaVal || null;
+      const { plugins, libraries } = await getRoomAddons("join", player.addons);
+      if (attemptIdRef.current !== attemptId) return;
 
       const { cancel } = Room.join({
         id,
@@ -72,6 +76,8 @@ export default function useRoomJoin() {
           geo: player?.geo || { lon: 0, lat: 0 }
         },
         renderer: null,
+        plugins,
+        libraries,
         onOpen: (room) => {
           if (attemptIdRef.current !== attemptId) return;
           roomRef.current = room;
@@ -81,6 +87,7 @@ export default function useRoomJoin() {
         },
         preInit: (room) => {
           if (attemptIdRef.current !== attemptId) return;
+          getRoomSession(room, API, player);
           roomRef.current = room;
         },
         onClose: (reason) => {

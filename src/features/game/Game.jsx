@@ -1,14 +1,12 @@
 import React, { useEffect, useRef, useState, useMemo } from "react";
-import defaultRenderer from './renderer.js';
-import grass from '../../assets/images/grass.png';
-import concrete from '../../assets/images/concrete.png';
-import concrete2 from '../../assets/images/concrete2.png';
-import typing from '../../assets/images/typing.png';
-import { loadImage } from "../../utils/loadImage.js";
+import { createGameRenderer } from './createGameRenderer.js';
 import setGameInputs from "./gameInput.js";
+import { createBenchmark } from "./benchmark.js";
+import { installExtrapolationCache } from "./extrapolationCache.js";
 import { usePlayerData } from '../../hooks/usePlayerData.jsx';
 import LeaveRoomPopup from "./components/popups/LeaveRoomPopup.jsx";
 import RoomLinkPopup from "./components/popups/RoomLinkPopup.jsx";
+import { HEADLESS_TOKEN_URL, applyRoomToken, roomLinkFor } from "../rooms/haxballCaptcha.js";
 import StadiumPickPopup from "./components/popups/StadiumPickPopup.jsx";
 import SettingsPopup from '../../components/SettingsPopup.jsx'
 import { downloadFile } from "../../utils/downloadFile.js";
@@ -26,6 +24,14 @@ import leaveSnd from "../../assets/sounds/leave.ogg"
 import Popup from '../../components/Popup.jsx'
 import { useCallback } from "react";
 import SoundButton from "./components/SoundButton.jsx";
+import TouchControls from "./components/TouchControls.jsx";
+import ChatIcon from "./components/ChatIcon.jsx";
+import { nearestZoomLevel } from "./zoom.js";
+import PluginButtons from "../plugins/PluginButtons.jsx";
+import { drawOverlays, emit as emitClientEvent, frameRendered, hasOverlays, isHudHidden, pingChanged, runChatCommand, setCurrentRoom } from "../plugins/clientPlugins.js";
+import { wantsTouchControls } from "../../platform/index.js";
+import { getRoomSession } from './roomSession.js';
+import { t, useT } from "../../i18n/index.js";
 
 function Sound(volume) {
   this.audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -50,13 +56,14 @@ function Sound(volume) {
 }
 
 export default function Game({ roomRef, usingCustomAPI }) {
+  useT();
   const API = useMemo(()=>(usingCustomAPI || window.API), [usingCustomAPI]);
+  const session = useMemo(() => getRoomSession(roomRef.current, API), [roomRef, API]);
   const { player, setPlayerField } = usePlayerData();
   const [roomName, setRoomName] = useState(null);
   const [stadiumName, setStadiumName] = useState(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [showRoomView, setShowRoomView] = useState(false);
-  const chatBoxRef = useRef(null);
   const [players, setPlayers] = useState([]);
   const [teamsLocked, setTeamsLocked] = useState(true);
   const [gameStarted, setGameStarted] = useState(false);
@@ -73,6 +80,14 @@ export default function Game({ roomRef, usingCustomAPI }) {
   const [rendererObj, setRendererObj] = useState(null);
   const timerRef = useRef(null);
   const keysHandlerRef = useRef(null);
+  const [touchControls] = useState(wantsTouchControls);
+  const onTouchKeys = useCallback((bits) => keysHandlerRef.current?.setTouchBits(bits), []);
+  const onTouchChat = useCallback(() => chatInput.current?.focus(), []);
+  const onTouchView = useCallback(() => {
+    const { viewA = 1, viewB = 3 } = playerRef.current.touch ?? {};
+    keysHandlerRef.current?.toggleView(viewA, viewB);
+  }, []);
+  const benchmarkRef = useRef(null);
   const playerRef = useRef(player);
   useEffect(() => {
     playerRef.current = player;
@@ -93,9 +108,14 @@ export default function Game({ roomRef, usingCustomAPI }) {
   }, []);
 
   const requestLock = () => {
-    if (!player.chat.alwaysHide) return;
+    // Pointer lock only makes sense with a mouse; on a touch screen it just fails.
+    if (!player.chat.alwaysHide || touchControls) return;
     const canvas = canvasRef.current;
-    canvas.requestPointerLock();
+    try {
+      canvas?.requestPointerLock()?.catch?.(() => {});
+    } catch {
+      // not supported here
+    }
   };
 
   const handleActivity = useCallback(() => {
@@ -127,16 +147,13 @@ export default function Game({ roomRef, usingCustomAPI }) {
 
   const chatApi = useMemo(()=>({
     receiveChatMessage: (nick, msg) => {
-      chatBoxRef.current?.addRow({ type: 0, content: nick + ": " + msg });
-      handleActivity();
+      session.addRow({ type: 0, content: nick + ": " + msg });
     },
     receiveAnnouncement: (msg, color, style) => {
-      chatBoxRef.current?.addRow({ type: 1, content: msg, color, font: style });
-      handleActivity();
+      session.addRow({ type: 1, content: msg, color, font: style });
     },
     receiveNotice: (msg) => {
-      chatBoxRef.current?.addRow({ type: 0, content: msg, className: "notice" });
-      handleActivity();
+      session.notice(msg);
     },
     focusOnChat: () => {
       if (document.activeElement === chatInput.current) canvasRef.current.focus();
@@ -144,7 +161,7 @@ export default function Game({ roomRef, usingCustomAPI }) {
       handleActivity();
     },
     blurChat: () => chatInput.current.blur(),
-  }), [handleActivity]);
+  }), [handleActivity, session]);
 
   const analyzeChatCommand = useCallback((msg) => {
     if (!msg || msg.charAt(0) !== "/") return false;
@@ -156,46 +173,46 @@ export default function Game({ roomRef, usingCustomAPI }) {
         if (tokens[1]) {
           room.setAvatar(tokens[1]);
           setPlayerField('avatar', tokens[1]);
-          chatApi.receiveNotice("Avatar set");
+          chatApi.receiveNotice(t("Avatar set"));
         }
         break;
       case "clear_avatar":
         room.setAvatar(null);
         setPlayerField('avatar', null);
-        chatApi.receiveNotice("Avatar cleared");
+        chatApi.receiveNotice(t("Avatar cleared"));
         break;
       case "checksum":
         var cs = room.stadium.calculateChecksum();
         if (!cs)
-          chatApi.receiveNotice('Current stadium is original: "' + room.stadium.name + '"')
+          chatApi.receiveNotice(t('Current stadium is original: "{name}"', { name: room.stadium.name }))
         else
-          chatApi.receiveNotice('Stadium: "' + room.stadium.name + '" (checksum: ' + cs + ")")
+          chatApi.receiveNotice(t('Stadium: "{name}" (checksum: {checksum})', { name: room.stadium.name, checksum: cs }))
         break;
       case "clear_bans":
         if (room.isHost) {
           room.clearBans(null);
-          chatApi.receiveNotice("All bans have been cleared");
+          chatApi.receiveNotice(t("All bans have been cleared"));
         }
         else
-          chatApi.receiveNotice("Only the host can clear bans");
+          chatApi.receiveNotice(t("Only the host can clear bans"));
         break;
       case "set_password":
         if (tokens.length == 2) {
           if (room.isHost) {
             room.setProperties({ password: tokens[1] });
-            chatApi.receiveNotice("Password set");
+            chatApi.receiveNotice(t("Password set"));
           }
           else
-            chatApi.receiveNotice("Only the host can change the password");
+            chatApi.receiveNotice(t("Only the host can change the password"));
         }
         break;
       case "clear_password":
         if (room.isHost) {
           room.setProperties({ password: null });
-          chatApi.receiveNotice("Password cleared");
+          chatApi.receiveNotice(t("Password cleared"));
         }
         else
-          chatApi.receiveNotice("Only the host can change the password");
+          chatApi.receiveNotice(t("Only the host can change the password"));
         break;
       case "colors":
         try {
@@ -217,43 +234,43 @@ export default function Game({ roomRef, usingCustomAPI }) {
           const value = parseHexInt(tokens[1]);
           if (value != null) { // && -200 <= msg && 200 >= msg
             room.renderer.extrapolation = value;
-            chatApi.receiveNotice("Extrapolation set to " + value + " msec");
+            chatApi.receiveNotice(t("Extrapolation set to {value} msec", { value }));
             setPlayerField("extrapolation", value);
           }
           else
-            chatApi.receiveNotice("Extrapolation must be a value between -200 and 200 milliseconds");
+            chatApi.receiveNotice(t("Extrapolation must be a value between -200 and 200 milliseconds"));
         }
         else
-          chatApi.receiveNotice("Extrapolation requires a value in milliseconds.");
+          chatApi.receiveNotice(t("Extrapolation requires a value in milliseconds."));
         break;
       case "handicap":
         if (tokens.length == 2) {
           const value = parseHexInt(tokens[1]);
           if (value != null) { // && 0 <= msg && 300 >= msg
             room.setHandicap(value);
-            chatApi.receiveNotice("Ping handicap set to " + value + " msec");
+            chatApi.receiveNotice(t("Ping handicap set to {value} msec", { value }));
           }
           else
-            chatApi.receiveNotice("Ping handicap must be a value between 0 and 300 milliseconds");
+            chatApi.receiveNotice(t("Ping handicap must be a value between 0 and 300 milliseconds"));
         }
         else
-          chatApi.receiveNotice("Ping handicap requires a value in milliseconds.");
+          chatApi.receiveNotice(t("Ping handicap requires a value in milliseconds."));
         break;
       case "kick_ratelimit":
         if (tokens.length < 4)
-          chatApi.receiveNotice("Usage: /kick_ratelimit <min> <rate> <burst>");
+          chatApi.receiveNotice(t("Usage: {usage}", { usage: "/kick_ratelimit <min> <rate> <burst>" }));
         else {
           var d = parseHexInt(tokens[1]), e = parseHexInt(tokens[2]);
           const value = parseHexInt(tokens[3]);
           if (d == null || e == null || value == null)
-            chatApi.receiveNotice("Invalid arguments");
+            chatApi.receiveNotice(t("Invalid arguments"));
           else
             room.setKickRateLimit(d, e, msg);
         }
         break;
       case "recaptcha":
         if (!room.isHost)
-          chatApi.receiveNotice("Only the host can set recaptcha mode");
+          chatApi.receiveNotice(t("Only the host can set recaptcha mode"));
         else
           try {
             if (tokens.length == 2) {
@@ -268,18 +285,61 @@ export default function Game({ roomRef, usingCustomAPI }) {
                   throw null;
               }
               room.setRecaptcha(e);
-              chatApi.receiveNotice("Room join Recaptcha " + (e ? "enabled" : "disabled"));
+              chatApi.receiveNotice(e ? t("Room join Recaptcha enabled") : t("Room join Recaptcha disabled"));
             }
             else
               throw null;
           } catch (g) {
-            chatApi.receiveNotice("Usage: /recaptcha <on|off>");
+            chatApi.receiveNotice(t("Usage: {usage}", { usage: "/recaptcha <on|off>" }));
           }
         break;
+      case "token": {
+        // /token <token>: gives the room a token (e.g. after "Continue without captcha"), so it gets a link.
+        if (!room.isHost) {
+          chatApi.receiveNotice(t("Only the host can set the room token"));
+          break;
+        }
+        const value = tokens.slice(1).join("").trim();
+        if (!value) {
+          chatApi.receiveNotice(t("Usage: {usage}", { usage: "/token <token>" }));
+          chatApi.receiveNotice(t("Get a token at {url}", { url: HEADLESS_TOKEN_URL }));
+          break;
+        }
+        chatApi.receiveNotice(t("Checking the token with Haxball..."));
+        applyRoomToken(room, value)
+          .then(({ roomId }) => chatApi.receiveNotice(t("Haxball accepted the token. Room link: {link} (it works in about 20 seconds, once the room reconnects)", { link: roomLinkFor(roomId, room.password != null) })))
+          .catch(() => chatApi.receiveNotice(t("Haxball did not accept this token. Check that it is valid and recent.")));
+        break;
+      }
+      case "bench": {
+        // /bench [seconds] [label] [external]  |  /bench stop
+        const bench = benchmarkRef.current;
+        if (!bench) {
+          chatApi.receiveNotice(t("Benchmark is not ready yet (renderer still loading)."));
+        } else if (tokens[1] === "stop") {
+          bench.stop();
+        } else {
+          const seconds = tokens[1] ? Number(tokens[1]) : undefined;
+          if (seconds !== undefined && !(seconds > 0)) chatApi.receiveNotice(t("Usage: {usage}", { usage: "/bench [seconds] [label] [external] [bots=N] [stadium=Name]  |  /bench stop" }));
+          else {
+            // Extra words: "external", "bots=<n>", "stadium=<name>"; everything else forms the label.
+            // stadium= may be a path to an .hbs file containing spaces, so it is matched on the raw text.
+            const stadiumMatch = msg.match(/stadium=(.+?\.hbs|\S+)/i);
+            const stadium = stadiumMatch ? stadiumMatch[1] : null;
+            const rest = (stadiumMatch ? msg.replace(stadiumMatch[0], "") : msg).split(" ").slice(2).filter(Boolean);
+            const option = (name) => rest.find((t) => t.startsWith(name + "="))?.slice(name.length + 1);
+            const external = rest.includes("external");
+            const bots = Math.max(0, Math.min(60, Number(option("bots")) || 0));
+            const label = rest.filter((t) => t !== "external" && !t.includes("=")).join("_");
+            bench.start(seconds, label, { external, bots, stadium });
+          }
+        }
+        break;
+      }
       case "store":
         var f = room.stadium;
         if (!f.isCustom) {
-          chatApi.receiveNotice("Can't store default stadium.");
+          chatApi.receiveNotice(t("Can't store default stadium."));
         } else {
           const request = window.indexedDB.open("stadiums", 1);
           request.onupgradeneeded = function (event) {
@@ -294,17 +354,19 @@ export default function Game({ roomRef, usingCustomAPI }) {
             const objectStore = transaction.objectStore("stadiums");
             const addRequest = objectStore.add(API.Utils.exportStadium(f), );
             addRequest.onsuccess = function (event) {
-              chatApi.receiveNotice("Stadium stored successfully.");
+              chatApi.receiveNotice(t("Stadium stored successfully."));
             };
           };
           request.onerror = function (event) {
-            chatApi.receiveNotice("Error occurred while storing stadium.");
+            chatApi.receiveNotice(t("Error occurred while storing stadium."));
           };
           //chatApi.receiveNotice("Not implemented to keep the web examples simple.");
         }
         break;
       default:
-        chatApi.receiveNotice(`Unknown command: ${tokens[0]}`);
+        // Commands added by client plugins (app.addChatCommand).
+        if (!runChatCommand(tokens[0], tokens.slice(1), { room }))
+          chatApi.receiveNotice(t("Unknown command: {command}", { command: tokens[0] }));
     }
     return true;
   }, [API.Utils, chatApi, roomRef, setPlayerField]);
@@ -346,6 +408,7 @@ export default function Game({ roomRef, usingCustomAPI }) {
     component: RoomLinkPopup,
     props: {
       link:roomRef.current?.link,
+      room: roomRef.current,
       showPopup: setPopup
     }
   }), [roomRef]);
@@ -365,6 +428,54 @@ export default function Game({ roomRef, usingCustomAPI }) {
   }), [roomRef]);
 
   const handleMenu = useCallback(() => setShowRoomView(prev => !prev), []);
+
+  // Client plugins: they know which room the player is in, and can draw over the field.
+  useEffect(() => {
+    const room = roomRef.current;
+    setCurrentRoom(room, canvasRef.current);
+    emitClientEvent("roomJoined", { room, isHost: !!room?.isHost });
+    return () => {
+      setCurrentRoom(null);
+      emitClientEvent("roomLeft", { room });
+    };
+  }, [roomRef]);
+
+  const overlayRef = useRef(null);
+  const overlayDirtyRef = useRef(false);
+  // Runs after every rendered frame; the overlay canvas is only touched while a plugin draws on it.
+  const drawPluginOverlays = (state) => {
+    const overlay = overlayRef.current;
+    if (!overlay) return;
+    if (!hasOverlays()) {
+      if (overlayDirtyRef.current) {
+        overlay.getContext("2d").clearRect(0, 0, overlay.width, overlay.height);
+        overlayDirtyRef.current = false;
+      }
+      return;
+    }
+    const width = overlay.clientWidth, height = overlay.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (overlay.width !== Math.round(width * dpr) || overlay.height !== Math.round(height * dpr)) {
+      overlay.width = Math.round(width * dpr);
+      overlay.height = Math.round(height * dpr);
+    }
+    const ctx = overlay.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    overlayDirtyRef.current = true;
+    const renderer = roomRef.current?.renderer;
+    const toScreen = (x, y) => renderer?.mapToCanvas?.(x, y) ?? null;
+    const origin = toScreen(0, 0), unit = toScreen(1, 0);
+    drawOverlays({
+      ctx,
+      width,
+      height,
+      room: roomRef.current,
+      state,
+      toScreen,
+      scale: origin && unit ? Math.hypot(unit.x - origin.x, unit.y - origin.y) : 1,
+      paused: (state?.gameState?.pauseGameTickCounter ?? 0) > 0,
+    });
+  };
   
   useEffect(() => {
     const room = roomRef?.current;
@@ -391,32 +502,25 @@ export default function Game({ roomRef, usingCustomAPI }) {
         s.chat = chatB; s.crowd = crowdB; s.goal = goalB; s.highlight = hiB; s.join = joinB; s.kick = kickB; s.leave = leaveB;
       }).catch(err => { console.warn("sound load", err); });
     let defaultRendererObj;
+    let uninstallExtrapolationCache = null;
     const initRenderer = async () => {
       try {
-        const imgs = await Promise.all([grass, concrete, concrete2, typing].map(loadImage));
-        if (cancelled) return;
-        var counter = 0;
-        defaultRendererObj = new defaultRenderer(API, {
-          canvas,
-          paintGame: true,
-          images: { grass: imgs[0], concrete: imgs[1], concrete2: imgs[2], typing: imgs[3] },
-          onRequestAnimationFrame: () => {}
+        defaultRendererObj = await createGameRenderer(API, canvas, player.renderer, {
+          isCancelled: () => cancelled,
+          onRequestAnimationFrame: (state) => {
+            benchmarkRef.current?.onFrame(state);
+            frameRendered(performance.now(), room._lastInputTime);
+            defaultRendererObj?.setHudHidden(isHudHidden());
+            drawPluginOverlays(state);
+          },
+          onPingChange: pingChanged,
         });
-        if (cancelled) {
-          defaultRendererObj.finalize();
-          return;
-        }
+        if (!defaultRendererObj) return;
         setRendererObj(defaultRendererObj);
-        const rendererOptions = ["webGPU", "discLineWidth", "generalLineWidth", "resolutionScale", "showTeamColors", "showAvatars", "showChatIndicators", "showFPS", "showInputLag", "showNetGraph", "targetFPS", "displayMode", "resolution", "playerAvatarTexturePath"]
-        for (let i = 0; i < rendererOptions.length; i++) {
-            defaultRendererObj[rendererOptions[i]] = player.renderer[rendererOptions[i]];
-        }
-        defaultRendererObj.setZoom(
-          canvas.width / 2,
-          canvas.height / 2,
-          player.renderer["zoomCoeff"]
-        );
         room.setRenderer(defaultRendererObj);
+        // Caches the full physics steps of extrapolation between render frames (see extrapolationCache.js).
+        if (player.renderer.extrapolationCache !== false)
+          uninstallExtrapolationCache = installExtrapolationCache(room);
         room.renderer.extrapolation = player.extrapolation;
         if (player.extrapolation != null) room.renderer.extrapolation = player.extrapolation;
       } catch (err) {
@@ -429,6 +533,7 @@ export default function Game({ roomRef, usingCustomAPI }) {
       cancelled = true;
       API.Callback.remove('Wheel')
       room.leave();
+      uninstallExtrapolationCache?.();
       room.setRenderer(null);
       defaultRendererObj = null;
       room.renderer = null;
@@ -448,106 +553,79 @@ export default function Game({ roomRef, usingCustomAPI }) {
     if (!room) return;
     const s = soundRef.current;
 
-    room.onAfterGamePauseChange = (paused, byId) => {
-      const author = room.getPlayer(byId)?.name;
+    const updatePlayers = () => setPlayers([...room.players]);
+    return session.subscribeEvents({
+      onAfterStadiumChange: (stadium) => setStadiumName(stadium.name),
+      onAfterTeamGoal: () => {
+        if (player.sound.main) s.playSound(s.goal);
+      },
+      onAfterPlayerAdminChange: (id, admin) => {
+        updatePlayers();
+        if (id == room.currentPlayerId) setIsAdmin(admin);
+      },
+      onAfterPlayerTeamChange: updatePlayers,
+      onAfterAutoTeams: updatePlayers,
+      onAfterPlayerChat: () => {
+        if (player.sound.chat) s.playSound(s.chat);
+      },
+      onAfterPlayerJoin: () => {
+        updatePlayers();
+        if (player.sound.chat) s.playSound(s.join);
+      },
+      onAfterPlayerLeave: () => {
+        updatePlayers();
+        if (player.sound.main) s.playSound(s.leave);
+      },
+      onAfterTeamsLockChange: setTeamsLocked,
+      onAfterGameStop: () => {
+        setShowRoomView(true);
+        setGameStarted(false);
+      },
+      onAfterGameStart: () => {
+        setShowRoomView(false);
+        setGameStarted(true);
+      },
+      onAfterAnnouncement: (_msg, _color, _style, sound) => {
+        if (sound === 1 && player.sound.chat) s.playSound(s.chat);
+        if (sound === 2 && player.sound.chat) s.playSound(s.highlight);
+      },
+      onAfterPlayerBallKick: () => {
+        if (player.sound.main) s.playSound(s.kick);
+      },
+      onAfterScoreLimitChange: setScoreLimit,
+      onAfterTimeLimitChange: setTimeLimit,
+    });
+  }, [session, player.sound, roomRef]);
 
-      chatApi.receiveNotice(
-        `Game ${paused ? "paused" : "resumed"}${author ? ` by ${author}` : ""}`
-      );
+  useEffect(() => session.subscribe(handleActivity), [session, handleActivity]);
+
+  // The chat stays visible while typing in it (also when opened with the touch "Chat" button),
+  // and starts the auto-hide countdown again once the input loses focus.
+  useEffect(() => {
+    const input = chatInput.current;
+    if (!input) return undefined;
+    const onFocus = () => {
+      clearTimeout(timerRef.current);
+      showUI();
     };
-    room.onAfterStadiumChange = (stadium) => setStadiumName(stadium.name);
-    room.onAfterTeamGoal = () => {
-      if (player.sound.main) s.playSound(s.goal);
-    };
-    room.onAfterPlayerAdminChange = (id, admin, byId) => {
-      setPlayers([...room.players]);
-      const playerChanged = room.getPlayer(id);
-      const byPlayer = room.getPlayer(byId);
-      if (id == room.currentPlayerId)
-        setIsAdmin(admin);
-      if (admin)
-        chatApi.receiveNotice(`${playerChanged.name} was given admin rights by ${byPlayer.name}`);
-      else 
-        chatApi.receiveNotice(`${playerChanged.name} admin rights were taken away by ${byPlayer.name}`);
-    };
-    room.onAfterPlayerTeamChange = (id, teamId, byId) => {
-      setPlayers([...room.players]);
-      const moved = room.getPlayer(id);
-      const playerObj = room.getPlayer(byId);
-      const team = API.Impl.Core.Team.byId[teamId];
-      if (playerObj)
-        chatApi.receiveNotice(
-          `${moved.name} was moved to ${team.name} by ${playerObj.name}`
-        );
-    };
-    room.onAfterPlayerChat = (id, message) => {
-      const playerObj = room.state.players.find((x) => x.id == id);
-      if (!playerObj) return;
-      chatApi.receiveChatMessage(playerObj.name, message);
-      if (player.sound.chat) s.playSound(s.chat);
-    };
-    room.onAfterPlayerJoin = (playerObj) => {
-      setPlayers([...room.players]);
-      if (player.sound.chat) s.playSound(s.join);
-      chatApi.receiveNotice(`${playerObj.name} has joined`);
-    };
-    room.onAfterPlayerLeave = (playerObj, reason, isBanned, byId) => {
-      setPlayers([...room.players]);
-      if (player.sound.main) s.playSound(s.leave);
-      if (reason?.length >= 0) {
-        const byPlayer = room.getPlayer(byId);
-        if (isBanned) {
-          chatApi.receiveNotice(`${playerObj.name} was banned ${byPlayer ? `by ${byPlayer.name}` : ''} ${reason.length > 0 ? '(' + reason + ')' : ''}`);
-        } else {
-          chatApi.receiveNotice(`${playerObj.name} was kicked ${byPlayer ? `by ${byPlayer.name}` : ''} ${reason.length > 0 ? '(' + reason + ')' : ''}`);
-        }
-      } else {
-        chatApi.receiveNotice(`${playerObj.name} has left`);
-      }
-    };
-    room.onAfterTeamsLockChange = (value) => setTeamsLocked(value);
-    room.onAfterGameStop = (byId) => {
-      setShowRoomView(true);
-      setGameStarted(false);
-      const playerObj = room.getPlayer(byId);
-      if (playerObj)
-        chatApi.receiveNotice(`Game stopped by ${playerObj.name}`)
-    };
-    room.onAfterGameStart = (byId) => {
-      setShowRoomView(false);
-      setGameStarted(true);
-      const playerObj = room.getPlayer(byId);
-      if (playerObj)
-        chatApi.receiveNotice(`Game started by ${playerObj.name}`)
-      else chatApi.receiveNotice(`Game started`)
-    };
-    room.onAfterAnnouncement = (msg, color, style, _sound) => {
-      chatApi.receiveAnnouncement(msg, color, style);
-      if (_sound === 1 && player.sound.chat) s.playSound(s.chat);
-      if (_sound === 2 && player.sound.chat) s.playSound(s.highlight);
-    };
-    room.onAfterPlayerBallKick = () => {
-      if (player.sound.main) s.playSound(s.kick);
-    };
-    room.onAfterScoreLimitChange = (value) => setScoreLimit(value);
-    room.onAfterTimeLimitChange = (value) => setTimeLimit(value);
+    const onBlur = () => handleActivity();
+    input.addEventListener("focus", onFocus);
+    input.addEventListener("blur", onBlur);
     return () => {
-      room.onAfterStadiumChange = null;
-      room.onAfterTeamGoal = null;
-      room.onAfterPlayerAdminChange = null;
-      room.onAfterPlayerTeamChange = null;
-      room.onAfterPlayerChat = null;
-      room.onAfterPlayerJoin = null;
-      room.onAfterPlayerLeave = null;
-      room.onAfterTeamsLockChange = null;
-      room.onAfterGameStop = null;
-      room.onAfterGameStart = null;
-      room.onAfterAnnouncement = null;
-      room.onAfterPlayerBallKick = null;
-      room.onAfterScoreLimitChange = null;
-      room.onAfterTimeLimitChange = null;
-    }
-  }, [API.Impl.Core.Team.byId, chatApi, player.sound, roomRef, soundRef]);
+      input.removeEventListener("focus", onFocus);
+      input.removeEventListener("blur", onBlur);
+    };
+  }, [showUI, handleActivity]);
+
+  // Plugins show messages in the chat with: window.dispatchEvent(new CustomEvent("hbclient:notice", { detail: { text } }))
+  useEffect(() => {
+    const onNotice = (e) => {
+      const text = e.detail?.text;
+      if (typeof text === "string" && text) session.notice(text.slice(0, 300));
+    };
+    window.addEventListener("hbclient:notice", onNotice);
+    return () => window.removeEventListener("hbclient:notice", onNotice);
+  }, [session]);
 
   useEffect(() => {
     const room = roomRef.current;
@@ -555,7 +633,19 @@ export default function Game({ roomRef, usingCustomAPI }) {
     const chatInputEl = chatInput.current;
     const keysHandler = setGameInputs(room, () => setShowRoomView(prev => !prev), chatApi, player.keys, canvas, chatInputEl, setPlayerField, getPlayerField, rendererObj);
     keysHandlerRef.current = keysHandler;
-    return () => { keysHandler.kill(); };
+    const benchmark = createBenchmark({
+      room,
+      canvas,
+      getKeys: () => playerRef.current.keys,
+      getPlayerField,
+      notice: (msg) => chatApi.receiveNotice(msg),
+    });
+    benchmarkRef.current = benchmark;
+    return () => {
+      benchmark.dispose();
+      benchmarkRef.current = null;
+      keysHandler.kill();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rendererObj]);
 
@@ -606,8 +696,20 @@ export default function Game({ roomRef, usingCustomAPI }) {
             <GameStateGUI roomRef={roomRef} />
           </div>
           <GameCanvas canvasRef={canvasRef} />
+          <canvas ref={overlayRef} className="plugin-overlay" />
         </div>
       </div>
+
+      {touchControls && gameStarted && !showRoomView ? (
+        <TouchControls
+          onChange={onTouchKeys}
+          onViewPress={onTouchView}
+          viewLevel={nearestZoomLevel(player.renderer.zoomCoeff)}
+          mode={player.touch?.movement}
+          opacity={player.touch?.opacity}
+          layout={player.touch?.layout}
+        />
+      ) : null}
 
       <div className={`top-section`} style={{zIndex: showRoomView ? 2 : 0}}>
         {showRoomView ? (
@@ -623,6 +725,7 @@ export default function Game({ roomRef, usingCustomAPI }) {
             setTimeLimit={changeTimeLimit}
             setScoreLimit={changeScoreLimit}
             handleRec={handleRec}
+            isRecording={isRecording}
             handleLink={handleLink}
             handleLeave={handleLeave}
             handleStadiumPick={handleStadiumPick}
@@ -635,7 +738,7 @@ export default function Game({ roomRef, usingCustomAPI }) {
       <div tabIndex={-1} className={`bottom-section ${uiClass}`} style={{zIndex:2, width:'50vw'}}>
 
         <ChatBox
-          ref={chatBoxRef}
+          session={session}
           onChatSubmit={onChatSubmit}
           chatInputRef={chatInput}
           height={player.chat.height}
@@ -648,8 +751,13 @@ export default function Game({ roomRef, usingCustomAPI }) {
       </div>
 
       <div className={`buttons`} style={{zIndex:2}}>
+        {touchControls && (
+          // Touch screens have no Enter key to open the chat, and it may be hidden during play.
+          <button data-hook="chat" onClick={onTouchChat} aria-label={t("Chat")}><ChatIcon /></button>
+        )}
         <SoundButton sound={player.sound} soundInstance={soundInstanceRef.current} setPlayerField={setPlayerField}></SoundButton>
-        <button data-hook="menu" disabled={!gameStarted} onClick={handleMenu}><i className="icon-menu" />Menu<span className="tooltip">Toggle room menu [Escape]</span></button>
+        <button data-hook="menu" disabled={!gameStarted} onClick={handleMenu}><i className="icon-menu" />{t("Menu")}<span className="tooltip">{t("Toggle room view")} [Escape]</span></button>
+        <PluginButtons place="game" />
         <button data-hook="settings" onClick={handleSettings}><i className="icon-cog" /></button>
       </div>
       <Popup PopupComponent={popup?.component} closePopup={()=>setPopup(null)} popupComponentProps={popup?.props} ></Popup>

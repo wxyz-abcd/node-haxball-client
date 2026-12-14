@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
+import { t, useT } from "../i18n/index.js";
 
 export default function SelectOption({ title, value, options, onChange, defaultValue }) {
+  useT();
   const [localValue, setLocalValue] = useState(value);
 
   useEffect(() => {
@@ -55,7 +57,7 @@ export default function SelectOption({ title, value, options, onChange, defaultV
               textDecoration: 'none'
             }}
           >
-            Reset
+            {t("Reset")}
           </a>
         )}
       </div>
