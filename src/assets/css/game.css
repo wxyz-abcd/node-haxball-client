@@ -3833,6 +3833,22 @@ a:hover {
     white-space: pre-line;
 }
 
+.plugins-github-user {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.plugins-github-user .addon-meta {
+    flex-basis: 100%;
+}
+
+.plugins-github-user input {
+    flex: 1;
+    min-width: 120px;
+}
+
 .addon-error {
     font-size: 12px;
     color: var(--btn-danger-hover);

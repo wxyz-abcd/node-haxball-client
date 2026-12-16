@@ -71,4 +71,6 @@ export default {
       plugins: {},
       libraries: {},
     },
+    // The player's GitHub user, to publish new plugins from their fork of the catalog.
+    githubUser: "",
 }
