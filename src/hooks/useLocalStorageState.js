@@ -35,7 +35,13 @@ useLocalStorageState(key, defaultValue = null) {
   });
 
   useEffect(() => {
-    localStorage.setItem(key, JSON.stringify(state));
+    // An error thrown here would unmount the whole app (a blank window), e.g. when the value does
+    // not fit in localStorage: keep running and only skip saving.
+    try {
+      localStorage.setItem(key, JSON.stringify(state));
+    } catch (e) {
+      console.error(`Could not save "${key}" in localStorage`, e);
+    }
   }, [key, state]);
 
   return [state, setState];

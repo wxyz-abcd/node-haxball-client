@@ -221,36 +221,180 @@ export default function(API, params){
   defaultTeamColors[1].inner.push(15035990);
   defaultTeamColors[2].inner.push(5671397);
 
-  function bakeTextureFill(halfWidth, halfHeight, centerX, centerY){
-    centerX = centerX||0;
-    centerY = centerY||0;
-    var w = Math.max(2, Math.ceil(2*halfWidth)), h = Math.max(2, Math.ceil(2*halfHeight));
-    var img = avatarImage;
-    if (!img || !(img.naturalWidth || img.width))
-      return null;
-    var dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
-    var oversample = Math.max(1, Math.ceil(dpr * (thisRenderer.resolutionScale || 1) * 2));
-    var canvasW = w * oversample, canvasH = h * oversample;
-    var canvas = document.createElement("canvas");
-    canvas.width = canvasW;
-    canvas.height = canvasH;
-    var ctx = canvas.getContext("2d");
+  // ── Avatar pictures ────────────────────────────────────────────────────────────
+  // The player's own avatar (playerAvatarTexturePath) and the pictures client plugins give to other
+  // players (playerAvatarProvider(playerId) -> URL). One entry per URL, shared by every disc that
+  // shows it: its current frame is drawn into a square canvas used as the discs' fill texture, so an
+  // animated GIF only redraws that canvas (no geometry is rebuilt). Unused entries are freed.
+  const AVATAR_TEXTURE_SIZE = 128;                 // px of the square texture
+  const AVATAR_FRAME_BUDGET = 64 * 1024 * 1024;    // bytes of decoded frames for one GIF
+  const AVATAR_MAX_FRAMES = 1000;
+  const AVATAR_MIN_SIDE = 24;                      // long GIFs are shrunk down to this, then cut
+  const AVATAR_UNUSED_MS = 60000;
+  var avatarEntries = new Map(); // url -> { status, frames: [{ bmp, start }], total, canvas, texture, frameIndex, usedAt, dead }
+
+  function sniffImageType(b){
+    if (!b || b.length < 12) return "";
+    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "image/gif";
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+    if (b[0] === 0xff && b[1] === 0xd8) return "image/jpeg";
+    if (b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57 && b[9] === 0x45) return "image/webp";
+    return "";
+  }
+
+  // Every frame of an animated picture, scaled to fit the texture (smaller for long GIFs, to stay
+  // within the memory budget). null when it has a single frame or cannot be decoded this way.
+  async function decodeAvatarFrames(bytes, type, isDead){
+    if (typeof ImageDecoder === "undefined" || !type) return null;
+    if (ImageDecoder.isTypeSupported && !(await ImageDecoder.isTypeSupported(type))) return null;
+    const dec = new ImageDecoder({ data: bytes, type });
+    const frames = [];
+    try {
+      await dec.tracks.ready;
+      try { await dec.completed; } catch (_) {}
+      const count = Math.min(dec.tracks.selectedTrack?.frameCount || 1, AVATAR_MAX_FRAMES);
+      if (count < 2) return null;
+      let total = 0, w = 0, h = 0;
+      for (let i = 0; i < count && !isDead(); i++){
+        const { image } = await dec.decode({ frameIndex: i });
+        try {
+          if (i === 0){
+            const iw = image.displayWidth, ih = image.displayHeight;
+            let k = Math.min(1, AVATAR_TEXTURE_SIZE / Math.max(iw, ih));
+            if (count * iw * ih * k * k * 4 > AVATAR_FRAME_BUDGET)
+              k = Math.max(Math.sqrt(AVATAR_FRAME_BUDGET / (count * iw * ih * 4)), Math.min(1, AVATAR_MIN_SIDE / Math.min(iw, ih)));
+            w = Math.max(1, Math.round(iw * k));
+            h = Math.max(1, Math.round(ih * k));
+          }
+          const bmp = await createImageBitmap(image, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" });
+          let dur = (image.duration || 100000) / 1000; // microseconds -> ms
+          if (dur < 20) dur = 100; // browsers play very short delays as 100 ms
+          frames.push({ bmp, start: total });
+          total += dur;
+          if (w * h * 4 * frames.length > AVATAR_FRAME_BUDGET) break; // even the smallest size does not fit: play what fits
+        } finally {
+          image.close();
+        }
+      }
+      if (frames.length < 2 || isDead()){
+        frames.forEach(f => f.bmp.close());
+        return null;
+      }
+      return { frames, total };
+    } catch (e) {
+      frames.forEach(f => f.bmp.close());
+      throw e;
+    } finally {
+      try { dec.close(); } catch (_) {}
+    }
+  }
+
+  async function loadAvatarEntry(entry, url){
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const blob = await response.blob();
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const isDead = () => entry.dead;
+    let decoded = null;
+    try {
+      decoded = await decodeAvatarFrames(bytes, sniffImageType(bytes), isDead);
+    } catch (e) {
+      console.warn("Avatar animation could not be decoded, showing its first frame", e);
+    }
+    if (!decoded){
+      if (isDead()) return;
+      const bmp = await createImageBitmap(blob);
+      decoded = { frames: [{ bmp, start: 0 }], total: 0 };
+    }
+    if (isDead() || !PIXI){
+      decoded.frames.forEach(f => f.bmp.close());
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = AVATAR_TEXTURE_SIZE;
+    entry.frames = decoded.frames;
+    entry.total = decoded.total;
+    entry.canvas = canvas;
+    entry.texture = PIXI.Texture.from(canvas);
+    entry.texture.source.scaleMode = "linear";
+    entry.texture.source.addressMode = "clamp-to-edge";
+    drawAvatarFrame(entry, 0);
+    entry.status = "ready";
+  }
+
+  // Draws a frame into the entry's canvas, cropped to a centered square (as "cover").
+  function drawAvatarFrame(entry, index){
+    const { bmp } = entry.frames[index];
+    const ctx = entry.canvas.getContext("2d");
+    const side = Math.min(bmp.width, bmp.height);
+    ctx.clearRect(0, 0, AVATAR_TEXTURE_SIZE, AVATAR_TEXTURE_SIZE);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    var imgW = img.naturalWidth || img.width, imgH = img.naturalHeight || img.height;
-    var srcSize = Math.min(imgW, imgH);
-    var sx = (imgW - srcSize) / 2, sy = (imgH - srcSize) / 2;
-    ctx.drawImage(img, sx, sy, srcSize, srcSize, 0, 0, canvasW, canvasH);
-    var texture = PIXI.Texture.from(canvas);
-    texture.source.scaleMode = "linear";
-    texture.source.addressMode = "clamp-to-edge";
-    texture.source.resolution = oversample;
-    texture.resolution = oversample;
-    var matrix = new PIXI.Matrix();
-    return {
-      texture,
-      matrix
-    };
+    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, AVATAR_TEXTURE_SIZE, AVATAR_TEXTURE_SIZE);
+    entry.frameIndex = index;
+    entry.texture?.source.update();
+  }
+
+  // The entry of a URL, loading it the first time. Only "ready" entries have a texture.
+  function getAvatarEntry(url){
+    let entry = avatarEntries.get(url);
+    if (!entry){
+      entry = { status: "loading", frames: null, total: 0, canvas: null, texture: null, frameIndex: -1, usedAt: 0, dead: false };
+      avatarEntries.set(url, entry);
+      loadAvatarEntry(entry, url).catch((e) => {
+        if (entry.dead) return;
+        entry.status = "error";
+        console.warn("Could not load the avatar picture " + String(url).slice(0, 80), e);
+      });
+    }
+    return entry;
+  }
+
+  function disposeAvatarEntry(url){
+    const entry = avatarEntries.get(url);
+    if (!entry) return;
+    avatarEntries.delete(url);
+    entry.dead = true;
+    entry.status = "error";
+    entry.frames?.forEach(f => f.bmp.close());
+    entry.frames = null;
+    if (entry.texture && !entry.texture.destroyed) entry.texture.destroy(true);
+    entry.texture = null;
+    entry.canvas = null;
+  }
+
+  function disposeAllAvatarEntries(){
+    [...avatarEntries.keys()].forEach(disposeAvatarEntry);
+  }
+
+  // The picture URL a player's disc shows: your own avatar, or one a plugin gave to that player.
+  function avatarUrlFor(playerId){
+    if (playerId === thisRenderer.followPlayerId && thisRenderer.playerAvatarTexturePath)
+      return thisRenderer.playerAvatarTexturePath;
+    try {
+      return thisRenderer.playerAvatarProvider?.(playerId) || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Once per frame: advances animated pictures in use, frees the ones nobody showed for a while.
+  function updateAvatarEntries(now){
+    for (const [url, entry] of avatarEntries){
+      if (now - entry.usedAt > AVATAR_UNUSED_MS){
+        disposeAvatarEntry(url);
+        continue;
+      }
+      if (entry.status !== "ready" || entry.frames.length < 2 || entry.usedAt !== now) continue;
+      const t = now % entry.total, frames = entry.frames;
+      let lo = 0, hi = frames.length - 1;
+      while (lo < hi){
+        const mid = (lo + hi + 1) >> 1;
+        if (frames[mid].start <= t) lo = mid;
+        else hi = mid - 1;
+      }
+      if (lo !== entry.frameIndex) drawAvatarFrame(entry, lo);
+    }
   }
 
   // language-related stuff
@@ -292,15 +436,6 @@ export default function(API, params){
 
   var scriptElem = null, rendererObj = null, stage = null, stage2 = null, stage3 = null, playerContainer = null, nameContainer = null, haloContainer = null, texture1 = null, texture2 = null, texture3 = null, texture4 = null, customDiscInfo = [], customJointInfo = [], customSegmentInfo = [], customHaloInfo = null, textInfo = {time: 0,queue: []}, locationIndicatorInfo = {}, chatIndicatorInfo = {}, pauseRect = null, fpsText = null, fpsFrameCount = 0, fpsLastSecond = 0, fpsDisplay = 0, inputLagText = null, lastProcessedInputTime = 0, inputLagRollingSum = 0, inputLagRollingCount = 0, netGraphGfx = null, netPingText = null, netLossText = null, netHistory = [], netMedianPing = 0, netMaxPingValue = 0, lastRenderTime = null, spf = null, scale = thisRenderer.zoomCoeff, origin = {x: 0, y: 0}, gamePaused = false, framesInFlight = 0, rendererLifecycleToken = 0, renderBlockedByGPU = false, forceImmediateRender = false;
   var maxFramesInFlight = 2;
-  var avatarImage = null;
-
-  function loadImages(playerAvatar){
-    avatarImage = null;
-    const el = document.createElement("img");
-    el.crossOrigin = "anonymous";
-    el.src = playerAvatar;
-    avatarImage = el;
-  }
 
   function redrawJoint({ gr, dx, dy, color }){
     gr.moveTo(0, 0);
@@ -353,7 +488,8 @@ export default function(API, params){
     }
   }
 
-  function redrawPlayerDisc(discInfo, teamColors, disc, player) {
+  // avatar: a "ready" avatar entry to fill the disc with, or null for the team colors.
+  function redrawPlayerDisc(discInfo, teamColors, disc, avatar) {
     const gr = discInfo.gr;
     const mask = discInfo.mask;
     const size = disc.radius * 2;
@@ -370,21 +506,14 @@ export default function(API, params){
     }
     setDiscMask(discInfo, square);
     gr.rotation = (3.141592653589793*teamColors.angle)/128;
-    if (thisRenderer.playerAvatarTexturePath && player.id == thisRenderer.followPlayerId) {
-      loadImages(thisRenderer.playerAvatarTexturePath);
-      if (discInfo.texture && discInfo.texture?.destroy && !discInfo.texture?.destroyed) discInfo.texture?.destroy();
-      discInfo.texture = null;
+    if (avatar?.texture) {
+      // The texture is shared with other discs and owned by its avatar entry: never destroyed here.
       gr.rotation = 0;
-      const baked = bakeTextureFill(half, half);
-      discInfo.texture = baked.texture;
       if (square)
         gr.rect(x, -half, size, size);
       else
         gr.circle(0, 0, half);
-      gr.fill({
-        texture: baked.texture,
-        matrix: baked.matrix,
-      });
+      gr.fill({ texture: avatar.texture, matrix: new PIXI.Matrix() });
     } else
       for (var i=0; i<teamColors.inner.length; i++){
         gr.setFillStyle(Utils.numberToColor(teamColors.inner[i]));
@@ -415,6 +544,21 @@ export default function(API, params){
       else hi = mid - 1;
     }
     textObj.text = fullText.slice(0, lo);
+  }
+
+  // Lays out a player name under its disc. Decided from the text being shown (with "[id]" prefix,
+  // renames, etc.), not just the name the disc was created with, so no name can overflow the box:
+  // names that fit are centered; longer ones are left-aligned in the box and cut to fit.
+  function layoutPlayerName(textObj, fullText, radius){
+    textObj.text = fullText;
+    if (textObj.width > NAME_BOX_WIDTH){
+      textObj.anchor.set(0, 0.5);
+      textObj.pivot.set(34, -radius * 1.65);
+      fitNameText(textObj, fullText);
+    } else {
+      textObj.anchor.set(0.5);
+      textObj.pivot.set(0, -radius * 1.65);
+    }
   }
 
   // The avatar text only needs its circular clip mask when it is wider/taller than the disc.
@@ -493,14 +637,8 @@ export default function(API, params){
     discInfo.avatarMask?.destroy();
     discInfo.playerNameText?.parent?.removeChild(discInfo.playerNameText);
     discInfo.playerNameText?.destroy();
-    discInfo.playerNameMask?.parent?.removeChild(discInfo.playerNameMask);
-    discInfo.playerNameMask?.destroy();
     discInfo.playerStroke?.parent?.removeChild(discInfo.playerStroke);
     discInfo.playerStroke?.destroy();
-    if (discInfo.texture) {
-      discInfo?.texture?.destroy(true);
-      discInfo.texture = null;
-    }
   }
 
   function _removeDiscByPlayerId(playerId) {
@@ -569,10 +707,10 @@ export default function(API, params){
     else
       gr.circle(0, 0, discObj.radius + 10);
 
-    const bakedDiscTexture = (discObj.playerId == thisRenderer.followPlayerId && thisRenderer.playerAvatarTexturePath) ? bakeTextureFill(discObj.radius, discObj.radius) : null;
+    // Player discs get their colors or avatar picture from redrawPlayerDisc on the first update().
     const discTransparent = (discObj.color|0)==-1;
-    if (bakedDiscTexture || !discTransparent)
-      gr.fill(bakedDiscTexture || { color: Utils.numberToColor(discObj.color) });
+    if (!discTransparent)
+      gr.fill({ color: Utils.numberToColor(discObj.color) });
     gr.stroke({
       color: 0x000000,
       width: thisRenderer.discLineWidth - 2,
@@ -580,7 +718,7 @@ export default function(API, params){
     });
     stage2.addChild(gr);
 
-    let gr2 = null, avatarText = null, playerNameText = null, playerNameMask = null, avatarMask, playerStroke;
+    let gr2 = null, avatarText = null, playerNameText = null, avatarMask, playerStroke;
 
     if (discObj.playerId !== null && discObj.playerId !== undefined) {
       gr2 = new PIXI.Graphics();
@@ -629,21 +767,7 @@ export default function(API, params){
       });
       playerNameText.resolution = 2;
 
-      if (2 * playerNameText.width > 160) {
-        playerNameMask = new PIXI.Graphics();
-        playerNameMask.rect(0, 0, 73, 16);
-        playerNameMask.fill(0x000000);
-        playerNameMask.alpha = 0.5;
-        playerNameText.anchor.set(0, 0.5);
-        playerNameText.pivot.set(34, -discObj.radius * 1.65);
-        playerNameMask.pivot.set(34, -discObj.radius * 1.65 + 4);
-        // Long names used to be clipped by this mask; now the text itself is cut to fit
-        // (fitNameText), so the mask is never attached or drawn. It is kept as the "long name" flag.
-        fitNameText(playerNameText, player.name);
-      } else {
-        playerNameText.anchor.set(0.5);
-        playerNameText.pivot.set(0, -discObj.radius * 1.65);
-      }
+      layoutPlayerName(playerNameText, player.name, discObj.radius);
 
       stage2.removeChild(gr);
       playerContainer.addChild(gr);
@@ -655,11 +779,10 @@ export default function(API, params){
     // teamCache prop is an obj with teams cache data, such as color, etc.
     return {
       gr, avatarText, avatarMask, playerNameText, mask: gr2,
-      cache: null, teamCache: null, playerNameMask,
+      cache: null, teamCache: null,
       playerId: discObj.playerId ?? null,
-      texture: bakedDiscTexture,
+      avatar: null, // the avatar entry the disc is filled with, if any
       playerStroke,
-      texturePath: thisRenderer.playerAvatarTexturePath,
       isKicking: discObj.playerId ? thisRenderer.room.getPlayer(discObj.playerId).isKicking : null
     };
   }
@@ -669,7 +792,6 @@ export default function(API, params){
       return;
 
     if (stage) stage.destroy({ children: true });
-    if (thisRenderer.playerAvatarTexturePath) loadImages(thisRenderer.playerAvatarTexturePath);
     var {physicsState, stadium} = gameState;
     customDiscInfo = [];
     customJointInfo = [];
@@ -1267,8 +1389,9 @@ export default function(API, params){
     const {
       showTeamColors, showAvatars, showPlayerIds, currentPlayerDistinction,
       followPlayerId, showChatIndicators, squarePlayers, discLineWidth,
-      generalLineWidth, playerAvatarTexturePath
+      generalLineWidth
     } = thisRenderer;
+    const frameNow = performance.now();
 
     updateLocationIndicators(roomState, geo);
     updateGamePaused(roomState.gameState);
@@ -1318,9 +1441,17 @@ export default function(API, params){
     });
 
     discs.forEach((disc, id)=>{
-      const { pos } = disc, discInfo = customDiscInfo[id];
+      const { pos } = disc;
+      let discInfo = customDiscInfo[id];
       if (!discInfo)
         return;
+      // customDiscInfo is indexed by disc index, but the game can reorder discs (e.g. a player
+      // changing team mid-game gets their disc removed and re-appended). If this slot now holds
+      // another player's disc, rebuild its graphics so nothing (like the avatar texture) leaks over.
+      if (discInfo.playerId !== (disc.playerId ?? null)){
+        _destroyDiscInfo(discInfo);
+        discInfo = customDiscInfo[id] = _createDiscGraphics(disc);
+      }
       const gr = discInfo.gr;
       gr.x = pos.x;
       gr.y = pos.y;
@@ -1334,7 +1465,7 @@ export default function(API, params){
       }
 
       const player = roomState.getPlayer(disc.playerId);
-      const { mask, playerStroke, avatarMask, avatarText, playerNameText, playerNameMask, cache } = discInfo;
+      const { mask, playerStroke, avatarMask, avatarText, playerNameText, cache } = discInfo;
       const radiusChanged = cache?.radius !== disc.radius;
 
       mask.x = pos.x;
@@ -1346,7 +1477,11 @@ export default function(API, params){
 
       const teamColors = showTeamColors ? roomState.teamColors[player.team.id] : defaultTeamColors[player.team.id];
 
-      const usingTexture = !!playerAvatarTexturePath && player.id === followPlayerId;
+      const avatarUrl = avatarUrlFor(player.id);
+      let avatar = avatarUrl ? getAvatarEntry(avatarUrl) : null;
+      if (avatar) avatar.usedAt = frameNow;
+      if (avatar?.status !== "ready") avatar = null; // still loading or failed: team colors for now
+      const usingTexture = !!avatar;
       if (!usingTexture){
         const avatarStr = showAvatars ? (player.avatar || player.avatarNumber) : player.avatarNumber;
         const textCache = discInfo.textCache || (discInfo.textCache = {});
@@ -1369,17 +1504,12 @@ export default function(API, params){
       if (!currentPlayerDistinction || player.id !== followPlayerId) {
         const nameStr = showPlayerIds ? `[${player.id}] ${player.name}` : player.name;
         const textCache = discInfo.textCache || (discInfo.textCache = {});
-        if (textCache.name !== nameStr) {
-          if (playerNameMask) fitNameText(playerNameText, nameStr); // long-name box
-          else playerNameText.text = nameStr;
+        if (textCache.name !== nameStr || radiusChanged) {
+          layoutPlayerName(playerNameText, nameStr, disc.radius);
           textCache.name = nameStr;
         }
         playerNameText.x = pos.x;
         playerNameText.y = pos.y;
-        if (playerNameMask) {
-          playerNameMask.x = pos.x;
-          playerNameMask.y = pos.y;
-        }
       } else {
         const textCache = discInfo.textCache || (discInfo.textCache = {});
         if (textCache.name !== "") {
@@ -1389,7 +1519,6 @@ export default function(API, params){
       }
       const nameVisible = playerNameText.text.length > 0;
       if (playerNameText.visible !== nameVisible) playerNameText.visible = nameVisible;
-      if (playerNameMask && playerNameMask.visible !== nameVisible) playerNameMask.visible = nameVisible;
 
       const chatIndicator = chatIndicatorInfo[player.id];
       if (chatIndicator.active && showChatIndicators){
@@ -1415,17 +1544,23 @@ export default function(API, params){
         discInfo.isKicking = player.isKicking;
       }
 
-      if (!discInfo.teamCache || discInfo.teamCache.teamId !== player.team.id || discInfo.teamCache.colors !== teamColors.inner || radiusChanged || discInfo.texturePath !== playerAvatarTexturePath){
-        redrawPlayerDisc(discInfo, teamColors, disc, player);
+      if (!discInfo.teamCache || discInfo.teamCache.teamId !== player.team.id || discInfo.teamCache.colors !== teamColors.inner || radiusChanged || discInfo.avatar !== avatar){
+        redrawPlayerDisc(discInfo, teamColors, disc, avatar);
         discInfo.teamCache = {
           teamId: player.team.id,
           colors: teamColors.inner
         };
-        discInfo.texturePath = playerAvatarTexturePath;
+        discInfo.avatar = avatar;
       }
 
       setDiscCache(discInfo, disc);
     });
+
+    // Discs removed without a leave/team event would leave their graphics frozen on the field.
+    while (customDiscInfo.length > discs.length)
+      _destroyDiscInfo(customDiscInfo.pop());
+
+    updateAvatarEntries(frameNow);
 
     joints.forEach((joint, id)=>{
       const jointInfo = customJointInfo[id];
@@ -1755,6 +1890,7 @@ export default function(API, params){
   };
 
   this.finalize = function(){
+    disposeAllAvatarEntries(); // before the stages: their textures are shared by the discs
     if (thisRenderer.room && thisRenderer.room.onPingChange === handleNetPingChange) thisRenderer.room.onPingChange = null;
     netGraphGfx = null;
     netPingText = null;
@@ -2090,6 +2226,14 @@ export default function(API, params){
       _addMissingDiscInfos();
       _addLocationIndicatorForPlayer(id, player.team.color);
       _addChatIndicatorForPlayer(id);
+    } else if (hadDiscInfo && hasDiscNow) {
+      // Red <-> blue: the game destroys the player's disc and appends a new one at the end of
+      // the discs array, so the other players' discs shift down one index. Mirror that here.
+      _removeDiscByPlayerId(id);
+      _addMissingDiscInfos();
+      // The off-screen arrow keeps the color it was created with: rebuild it with the new team color.
+      _removeLocationIndicatorForPlayer(id);
+      _addLocationIndicatorForPlayer(id, player.team.color);
     }
   };
 
@@ -2099,15 +2243,8 @@ export default function(API, params){
     switch(variableName){
       case "squarePlayers":
         redrawHalo();
-        const discs = thisRenderer.room.state.gameState.physicsState.discs;
-        for (let i=0;i<discs.length;i++){
-          if (discs[i].playerId!==null && discs[i].playerId!==undefined){
-            const playerObj = thisRenderer.room.getPlayer(discs[i].playerId);
-            const discInfo = customDiscInfo[i];
-            var teamColors = thisRenderer.showTeamColors ? thisRenderer.room.state.teamColors[playerObj.team.id] : defaultTeamColors[playerObj.team.id];
-            redrawPlayerDisc(discInfo, teamColors, playerObj.disc, playerObj);
-          }
-        }
+        // Let update() redraw each player disc next frame, matched to the right player.
+        customDiscInfo?.forEach(info => { if (info) info.teamCache = null; });
         break;
       case "drawBackground":
       case "showInvisibleSegments":

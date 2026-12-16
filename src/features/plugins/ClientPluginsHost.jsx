@@ -5,6 +5,7 @@ import { getLanguage, subscribeLanguage } from "../../i18n/index.js";
 import { getCachedAddons, loadAddons, subscribeAddons } from "./addonStore.js";
 import { getSessionFile, isPersistable } from "./addons.js";
 import { emit, getToastsSnapshot, setHost, setRoute, subscribeUI, syncClientPlugins } from "./clientPlugins.js";
+import { loadAvatarBlob, migrateAvatarSetting } from "../avatar/avatarStore.js";
 
 // Values of a plugin's variables: what the user saved in Settings → Plugins, or the defaults.
 function variablesOf(entry, saved) {
@@ -41,14 +42,32 @@ function PluginToasts() {
 export default function ClientPluginsHost() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const { player } = usePlayerData();
+  const { player, setPlayerField } = usePlayerData();
   const savedRef = useRef(player.addons?.plugins);
   savedRef.current = player.addons?.plugins;
+  const avatarRef = useRef(player.renderer?.playerAvatarTexturePath);
+  avatarRef.current = player.renderer?.playerAvatarTexturePath;
+  const playerRendererRef = useRef(player.renderer);
+  playerRendererRef.current = player.renderer;
   const [registry, setRegistry] = useState(getCachedAddons);
 
   useEffect(() => {
-    setHost({ navigate, getLanguage });
+    setHost({ navigate, getLanguage, getMyAvatar: () => loadAvatarBlob(avatarRef.current) });
   }, [navigate]);
+
+  // Older versions saved the avatar picture itself in the settings (as a data: URL): move it out.
+  const avatarSetting = player.renderer?.playerAvatarTexturePath;
+  useEffect(() => {
+    if (typeof avatarSetting !== "string" || !avatarSetting.startsWith("data:")) return;
+    let cancelled = false;
+    migrateAvatarSetting(avatarSetting)
+      .then((ref) => {
+        if (cancelled || !ref || avatarRef.current !== avatarSetting) return;
+        setPlayerField("renderer", { ...playerRendererRef.current, playerAvatarTexturePath: ref });
+      })
+      .catch((e) => console.warn("Could not move the avatar out of the settings", e));
+    return () => { cancelled = true; };
+  }, [avatarSetting, setPlayerField]);
 
   useEffect(() => setRoute(pathname), [pathname]);
 

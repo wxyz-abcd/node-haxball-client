@@ -1,7 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import {
-  addAddonFile, canOpenAddonsFolder, getCachedAddons, loadAddons, openAddonsFolder, removeAddon, subscribeAddons,
+  addAddonFile, canOpenAddonsFolder, getCachedAddons, loadAddons, openAddonsFolder, readAddonCode, removeAddon, subscribeAddons,
 } from "../../features/plugins/addonStore.js";
+import { fetchCatalog, openExternal, publishUrl } from "../../features/plugins/pluginCatalog.js";
+import PluginCatalog from "./PluginComponents/PluginCatalog.jsx";
 import { createAddonInstance, getSessionFile, isAllowedIn, isPersistable, setSessionFile } from "../../features/plugins/addons.js";
 import VariableEditor from "./PluginComponents/VariableEditor.jsx";
 import { t, useT } from "../../i18n/index.js";
@@ -21,7 +23,17 @@ function modeLabel(metadata, API) {
   return null;
 }
 
-function AddonRow({ entry, room, saved, onToggle, onVariable, onRemove, refresh }) {
+// Puts text in the clipboard (NW.js has its own clipboard; elsewhere the browser's).
+async function copyText(text) {
+  const nwClipboard = window.nw?.Clipboard?.get?.();
+  if (nwClipboard) {
+    nwClipboard.set(text, "text");
+    return;
+  }
+  await navigator.clipboard.writeText(text);
+}
+
+function AddonRow({ entry, room, saved, onToggle, onVariable, onRemove, onPublish, refresh }) {
   useT();
   const API = window.API;
   const [open, setOpen] = useState(false);
@@ -68,6 +80,11 @@ function AddonRow({ entry, room, saved, onToggle, onVariable, onRemove, refresh 
         <div className="addon-body">
           {onRemove && (
             <button type="button" className="addon-remove" onClick={() => onRemove(entry)}>{t("Delete")}</button>
+          )}
+          {onPublish && isPlugin && !entry.error && (
+            <button type="button" className="addon-remove" title={t("Proposes this plugin for the plugin catalog, as a pull request on GitHub")} onClick={() => onPublish(entry)}>
+              {t("Publish")}
+            </button>
           )}
           {entry.error ? (
             <div className="addon-error">
@@ -121,6 +138,51 @@ export default function PluginsContent({ player, setPlayerField, roomRef: room }
   const available = !!window.API;
   const inFolder = canOpenAddonsFolder();
   const fileInputRef = useRef(null);
+  const [info, setInfo] = useState(null);
+  const [showCatalog, setShowCatalog] = useState(false);
+  const [catalog, setCatalog] = useState({ status: "idle", plugins: [], error: null });
+
+  const loadCatalog = () => {
+    setCatalog((c) => ({ ...c, status: "loading", error: null }));
+    return fetchCatalog()
+      .then((plugins) => {
+        setCatalog({ status: "ready", plugins, error: null });
+        return plugins;
+      })
+      .catch((e) => {
+        setCatalog({ status: "error", plugins: [], error: e?.message ?? String(e) });
+        return null;
+      });
+  };
+
+  const toggleCatalog = () => {
+    if (!showCatalog && catalog.status !== "ready") loadCatalog();
+    setShowCatalog((s) => !s);
+  };
+
+  // Opens GitHub to propose the plugin as a pull request: a new file, or an edit of the file if
+  // the catalog already has a plugin with that name. When the code does not fit in the link it is
+  // copied, to paste it there.
+  const onPublish = async (entry) => {
+    setError(null);
+    setInfo(null);
+    try {
+      const code = readAddonCode(entry);
+      const plugins = catalog.status === "ready" ? catalog.plugins : await fetchCatalog().catch(() => []);
+      const inCatalog = plugins.some((p) => p.name === entry.name);
+      const { url, prefilled } = publishUrl(entry.name, code, inCatalog);
+      if (!prefilled) await copyText(code);
+      openExternal(url);
+      setInfo(
+        (prefilled
+          ? t("GitHub opened with {file} ready.", { file: `plugins/${entry.name}.js` })
+          : t("GitHub opened and the code of {name} was copied: paste it there, replacing everything.", { name: entry.name })) +
+          " " + t("Then use \"Propose changes\" and open the pull request. Remember to raise the version when you update a plugin.")
+      );
+    } catch (e) {
+      setError(t("Could not publish {name}: {error}", { name: entry.name, error: e?.message ?? String(e) }));
+    }
+  };
 
   useEffect(() => subscribeAddons(setRegistry), []);
   useEffect(() => {
@@ -215,6 +277,7 @@ export default function PluginsContent({ player, setPlayerField, roomRef: room }
         onToggle={onToggle}
         onVariable={onVariable}
         onRemove={inFolder ? null : onRemove}
+        onPublish={onPublish}
         refresh={refresh}
       />
     ));
@@ -222,6 +285,7 @@ export default function PluginsContent({ player, setPlayerField, roomRef: room }
   return (
     <div className="plugins-tab">
       <div className="plugins-actions">
+        <button onClick={toggleCatalog}>{showCatalog ? t("Hide catalog") : t("Explore")}</button>
         {inFolder ? (
           <>
             <button onClick={openAddonsFolder}>{t("Open folder")}</button>
@@ -245,6 +309,19 @@ export default function PluginsContent({ player, setPlayerField, roomRef: room }
           : ""}
       </div>
       {error && <div className="addon-error">{error}</div>}
+      {info && <div className="addon-meta">{info}</div>}
+      {showCatalog && (
+        <>
+          <h3>{t("Plugin catalog")}</h3>
+          <PluginCatalog
+            catalog={catalog}
+            installed={registry.plugins}
+            onRetry={loadCatalog}
+            onError={setError}
+            onInstalled={(entry) => setInfo(t("{name} was installed. Enable it below; it applies from the next room.", { name: entry.name }))}
+          />
+        </>
+      )}
       <h3>{t("Plugins")}</h3>
       {registry.plugins.length
         ? renderList(registry.plugins)

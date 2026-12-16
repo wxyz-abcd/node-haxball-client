@@ -157,6 +157,22 @@ export async function addAddonFile(fileName, code) {
   return loadAddons({ reload: true });
 }
 
+// The source of an installed addon (to publish it).
+export function readAddonCode(entry) {
+  return getBackend().read(KINDS[entry.kind], entry.file);
+}
+
+// Installs a plugin from the catalog as fileName. If the same plugin is installed under another
+// file, that file is removed once the new one was added (so a failure keeps the old one).
+export async function installAddon(fileName, code, previous = null) {
+  let reg = await addAddonFile(fileName, code);
+  if (previous && previous.file !== fileName) {
+    getBackend().remove(KINDS[previous.kind], previous.file);
+    reg = await loadAddons({ reload: true });
+  }
+  return reg;
+}
+
 export async function removeAddon(entry) {
   getBackend().remove(KINDS[entry.kind], entry.file);
   return loadAddons({ reload: true });

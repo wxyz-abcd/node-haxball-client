@@ -4,6 +4,8 @@ import AuthSetter from "./MiscComponents/AuthSetter";
 import AvatarSelector from "./MiscComponents/AvatarSelector";
 import { languageLoaders } from "../../utils/languageLoaders";
 import { setLanguage } from "../../i18n/index.js";
+import { deleteAvatars, resolveAvatarUrl, saveAvatar } from "../../features/avatar/avatarStore.js";
+import { emit } from "../../features/plugins/clientPlugins.js";
 
 export default function MiscContent({ player, setPlayerField, roomRef }) {
   const selectedFlag = (flag) => {
@@ -33,10 +35,14 @@ export default function MiscContent({ player, setPlayerField, roomRef }) {
       setLanguage(lang);
     });
   };
-  const selectedAvatar = (path) => {
-    setPlayerField("renderer", { ...player.renderer, "playerAvatarTexturePath": path });
-    if (roomRef?.renderer) roomRef.renderer.playerAvatarTexturePath = path;
-    //rendererChanged("playerAvatarTexturePath", path);
+  // file: the picked File, or null to clear. Throws when the file cannot be used (AvatarSelector shows it).
+  const selectedAvatar = async (file) => {
+    const ref = file ? await saveAvatar(file) : null;
+    if (!file) await deleteAvatars();
+    const url = await resolveAvatarUrl(ref);
+    setPlayerField("renderer", { ...player.renderer, "playerAvatarTexturePath": ref });
+    if (roomRef?.renderer) roomRef.renderer.playerAvatarTexturePath = url;
+    emit("avatarChanged", { avatar: ref });
   };
 
   return (

@@ -4,6 +4,7 @@ import {
   emit, getButtonsSnapshot, getChatCommands, hasOverlays, drawOverlays, isRunning, runChatCommand,
   setHost, startClientPlugin, stopClientPlugin, syncClientPlugins,
   handleKeyEvent, getToastsSnapshot, isHudHidden, setCurrentRoom, setRoute, frameRendered, pingChanged,
+  getPlayerAvatarUrl, playerLeftRoom,
 } from '../src/features/plugins/clientPlugins.js';
 
 // A keyboard event as handleKeyEvent sees it.
@@ -254,4 +255,47 @@ test('addHotkey rejects keys it cannot read', () => {
     assert.throws(() => app.addHotkey('F1', 'nope'), /run must be a function/);
   });
   stopClientPlugin('Bad');
+});
+
+test('setPlayerAvatar: pictures for players of the current room, gone with the player, the room or the plugin', () => {
+  let app;
+  setCurrentRoom({ name: 'room' });
+  startClientPlugin('Av', (a) => { app = a; });
+  app.setPlayerAvatar(3, 'https://example.com/a.gif');
+  app.setPlayerAvatar(4, new Uint8Array([1, 2, 3]));
+  assert.equal(getPlayerAvatarUrl(3), 'https://example.com/a.gif');
+  assert.match(getPlayerAvatarUrl(4), /^blob:/);
+  assert.throws(() => app.setPlayerAvatar(5, 'file:///C:/x.gif'), /URL must be/);
+  assert.throws(() => app.setPlayerAvatar('x', 'https://example.com/a.gif'), /player id/);
+
+  // Another plugin cannot take a player's picture.
+  startClientPlugin('Other', (a) => {
+    assert.throws(() => a.setPlayerAvatar(3, 'https://example.com/b.gif'), /already has a picture from Av/);
+  });
+  stopClientPlugin('Other');
+
+  playerLeftRoom(3);
+  assert.equal(getPlayerAvatarUrl(3), null);
+  app.setPlayerAvatar(4, null);
+  assert.equal(getPlayerAvatarUrl(4), null);
+
+  app.setPlayerAvatar(6, 'https://example.com/c.gif');
+  setCurrentRoom({ name: 'another room' });
+  assert.equal(getPlayerAvatarUrl(6), null);
+
+  app.setPlayerAvatar(7, 'https://example.com/d.gif');
+  stopClientPlugin('Av');
+  assert.equal(getPlayerAvatarUrl(7), null);
+  setCurrentRoom(null);
+});
+
+test('getMyAvatar gives what the client provides, or null when that fails', async () => {
+  let app;
+  startClientPlugin('Me', (a) => { app = a; });
+  setHost({ getMyAvatar: async () => 'blob' });
+  assert.equal(await app.getMyAvatar(), 'blob');
+  setHost({ getMyAvatar: async () => { throw new Error('no db'); } });
+  assert.equal(await app.getMyAvatar(), null);
+  setHost({ getMyAvatar: async () => null });
+  stopClientPlugin('Me');
 });

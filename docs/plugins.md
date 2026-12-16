@@ -18,6 +18,21 @@ are defined. A plugin that only extends the client leaves it empty.
 
 > Plugins run with full access to your computer. Only add files you trust.
 
+## The plugin catalog
+
+Settings → Plugins → **Explore** lists the plugins published in
+[jerryoldson/node-haxball-client-plugins](https://github.com/jerryoldson/node-haxball-client-plugins)
+(`src/features/plugins/pluginCatalog.js`). Each plugin there is one file, `plugins/<Name>.js`, and
+gets in through a reviewed pull request. On every merge a GitHub Action checks the plugins, writes
+`index.json` (name, version, author, description, what the plugin uses and the SHA-256 of its file)
+and publishes it with the files on GitHub Pages. The client reads that index, shows **Install** or
+**Update** (when the catalog has a newer `metadata.version`), and saves a downloaded plugin only if
+its hash is the one in the index. Updating a plugin saved under another file name replaces that file.
+
+**Publish**, on an installed plugin, opens GitHub to propose it as a pull request: a new file with the
+code already in it, or, when the code is too long for the link or the plugin is already in the catalog,
+the page to create or edit the file with the code copied to paste.
+
 ## Example: auto join
 
 Retries joining a room until there is a free spot.
@@ -88,7 +103,7 @@ this.defineVariable({ name: "hotkey", description: "Keys that do it.", type: Var
 // later: if (this.hotkey.includes(event.code)) ...
 ```
 
-## The client API (`app`), version 2
+## The client API (`app`), version 3
 
 This is the stable API: new versions add to it but do not change what is here. `app.version` tells
 which version the client has. Everything registered through `app` is removed automatically when the
@@ -108,6 +123,7 @@ Returns a function that removes the handler.
 | `languageChanged` | `{ language }` | The language changed (`"english"`, `"spanish"`, `"portuguese"`, `"turkish"`). |
 | `screenChanged` | `{ screen, previous }` | The player went to another screen (see `app.screen`). *(v2)* |
 | `ping` | `{ ping, median, max }` | A new ping measure in a room you joined (not as host), in ms. `ping` is negative for a lost packet. *(v2)* |
+| `avatarChanged` | `{ avatar }` | The player picked another avatar picture or GIF in Settings → Misc, or cleared it (`avatar` is `null`). Read it with `app.getMyAvatar()`. *(v3)* |
 
 Game events (a goal, the game starting or stopping, a stadium change, a pause...) come to the
 room part, as `onTeamGoal`, `onGameStart`, `onStadiumChange`... See
@@ -128,6 +144,8 @@ room part, as `onTeamGoal`, `onGameStart`, `onStadiumChange`... See
 | `app.addButton({ place, label, title, onClick })` | Adds a button to the room list (`place: "roomList"`) or next to the in-game menu (`place: "game"`). Returns a function that removes it. |
 | `app.addChatCommand(name, run, { description })` | Adds `/name` to the chat of every room. `run(args, { room })` gets the words after the command. Returns a function that removes it. The client's own commands (`/avatar`, `/extrapolation`...) cannot be replaced. |
 | `app.addOverlay(draw)` | Calls `draw(frame)` after every rendered game frame, to draw on a transparent canvas over the field. Returns a function that removes it. |
+| `app.getMyAvatar()` | A promise of the avatar the player picked in Settings → Misc, as a `Blob` (a picture or a GIF; its `type` is the image type), or `null` if there is none. *(v3)* |
+| `app.setPlayerAvatar(playerId, source)` | Draws `source` on that player's disc in the current room, the way the player's own avatar is drawn (GIFs animate, the picture is cropped to the disc). `source` is a URL (`https:`, `http:`, `data:image/`, `blob:`), a `Blob` or bytes; `null` removes it. It is removed when that player leaves, when you leave the room and when the plugin stops. Your own disc always shows the avatar picked in Settings, and a player keeps the picture of the first plugin that gave one. *(v3)* |
 
 ### Overlay frames
 
@@ -164,7 +182,7 @@ app.addOverlay(({ ctx, state, toScreen }) => {
 | `app.stats` | `{ fps, inputLag, ping, maxPing }` of the current room, as the HUD shows them (ms; `null` until measured, and outside rooms). *(v2)* |
 | `app.gameCanvas` | The canvas the game is drawn on while in a room, or `null`. For plugins that place their own canvas over it: use `app.addOverlay` when a 2D canvas is enough. *(v2)* |
 | `app.name` | The plugin's name. |
-| `app.version` | The version of this API (`2`). Things marked *(v2)* need version 2. |
+| `app.version` | The version of this API (`3`). Things marked *(v2)* or *(v3)* need that version or a newer one. |
 
 ### Example: a hotkey and a toast
 

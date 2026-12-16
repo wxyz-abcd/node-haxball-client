@@ -12,11 +12,11 @@
 
 import { normalizeKeys } from "./keyNames.js";
 
-export const CLIENT_API_VERSION = 2;
+export const CLIENT_API_VERSION = 3;
 
 export const EVENTS = [
   "roomListLoaded", "beforeJoin", "joinFailed", "roomJoined", "roomLeft", "languageChanged",
-  "screenChanged", "ping",
+  "screenChanged", "ping", "avatarChanged",
 ];
 export const SCREENS = { roomList: "/RoomList", createRoom: "/CreateRoom", sandbox: "/CreateSandbox", nickname: "/" };
 export const BUTTON_PLACES = ["roomList", "game"];
@@ -49,11 +49,15 @@ let toastId = 0;
 const host = {
   navigate: () => {},
   getLanguage: () => "english",
+  getMyAvatar: async () => null, // Blob of the player's avatar picture or GIF, or null
 };
 let lastRoomList = [];
 let currentRoom = null;
 let gameCanvas = null;
 let routeScreen = "nickname";
+// Pictures plugins give to players of the current room (app.setPlayerAvatar): playerId -> entry.
+// { url, plugin, objectUrl }: objectUrl is set when the plugin gave bytes and must be revoked.
+const playerAvatars = new Map();
 let screen = "nickname";
 
 // Measured while in a room (app.stats); null when not known yet.
@@ -71,6 +75,8 @@ function updateScreen() {
 
 // The room the player is in (set by the game screen), or null. `canvas` is the game's canvas.
 export function setCurrentRoom(room, canvas = null) {
+  // Player ids belong to a room: the pictures given in the previous one do not apply anymore.
+  if ((room ?? null) !== currentRoom) clearPlayerAvatars();
   currentRoom = room ?? null;
   gameCanvas = currentRoom ? canvas : null;
   if (!currentRoom) {
@@ -120,6 +126,33 @@ export function pingChanged(ping, median, max) {
   stats.ping = median;
   stats.maxPing = max;
   emit("ping", { ping, median, max });
+}
+
+// ── Player avatars given by plugins ─────────────────────────────────────────────
+
+function releaseAvatar(entry) {
+  if (entry?.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+}
+
+function clearPlayerAvatars(plugin = null) {
+  for (const [id, entry] of [...playerAvatars]) {
+    if (plugin !== null && entry.plugin !== plugin) continue;
+    playerAvatars.delete(id);
+    releaseAvatar(entry);
+  }
+}
+
+// Called by the game screen when a player leaves the current room.
+export function playerLeftRoom(playerId) {
+  const entry = playerAvatars.get(playerId);
+  if (!entry) return;
+  playerAvatars.delete(playerId);
+  releaseAvatar(entry);
+}
+
+// The picture a plugin gave to a player of the current room (a URL the renderer loads), or null.
+export function getPlayerAvatarUrl(playerId) {
+  return playerAvatars.get(playerId)?.url ?? null;
 }
 
 export function isHudHidden() {
@@ -415,6 +448,43 @@ function createApp(name, getVariables) {
       });
     },
 
+    // Blob of the avatar the player picked in Settings → Misc (a picture or a GIF), or null.
+    getMyAvatar() {
+      return Promise.resolve(host.getMyAvatar()).catch(() => null);
+    },
+
+    // Draws `source` on a player's disc in the current room, as the player's own avatar is drawn
+    // (GIFs animate). source: a URL (https:, data:, blob:), a Blob or bytes; null removes it.
+    // It is removed when the player leaves the room, when you leave the room or when the plugin
+    // stops. The player's own disc always shows the avatar picked in Settings.
+    setPlayerAvatar(playerId, source) {
+      const id = Number(playerId);
+      if (!Number.isInteger(id)) throw new Error("setPlayerAvatar: playerId must be a player id");
+      const old = playerAvatars.get(id);
+      if (old && old.plugin !== name) throw new Error(`setPlayerAvatar: player ${id} already has a picture from ${old.plugin}`);
+      if (source == null) {
+        playerAvatars.delete(id);
+        releaseAvatar(old);
+        return;
+      }
+      let entry;
+      if (typeof source === "string") {
+        if (!/^(https?:|data:image\/|blob:)/i.test(source)) throw new Error("setPlayerAvatar: the URL must be https:, http:, data:image/ or blob:");
+        entry = { url: source, plugin: name, objectUrl: null };
+      } else if (source instanceof Blob || source instanceof Uint8Array || source instanceof ArrayBuffer) {
+        const objectUrl = URL.createObjectURL(source instanceof Blob ? source : new Blob([source]));
+        entry = { url: objectUrl, plugin: name, objectUrl };
+      } else {
+        throw new Error("setPlayerAvatar: source must be a URL, a Blob, bytes or null");
+      }
+      if (old?.url === entry.url) {
+        releaseAvatar(entry);
+        return;
+      }
+      playerAvatars.set(id, entry);
+      releaseAvatar(old);
+    },
+
     // draw({ ctx, width, height, room, state, toScreen }) runs on every rendered game frame, on a
     // transparent canvas over the field. toScreen(x, y) turns map coordinates into canvas pixels.
     addOverlay(draw) {
@@ -425,7 +495,10 @@ function createApp(name, getVariables) {
     },
   };
 
-  const dispose = () => [...cleanups].forEach((remove) => remove());
+  const dispose = () => {
+    [...cleanups].forEach((remove) => remove());
+    clearPlayerAvatars(name);
+  };
   return { app, dispose };
 }
 
