@@ -2,7 +2,9 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import {
   addAddonFile, canOpenAddonsFolder, getCachedAddons, loadAddons, openAddonsFolder, readAddonCode, removeAddon, subscribeAddons,
 } from "../../features/plugins/addonStore.js";
-import { fetchCatalog, openExternal, publishUrl } from "../../features/plugins/pluginCatalog.js";
+import {
+  FORK_URL, fetchCatalog, findFork, isValidGithubUser, openExternal, publishUrl, usualFork,
+} from "../../features/plugins/pluginCatalog.js";
 import PluginCatalog from "./PluginComponents/PluginCatalog.jsx";
 import { createAddonInstance, getSessionFile, isAllowedIn, isPersistable, setSessionFile } from "../../features/plugins/addons.js";
 import VariableEditor from "./PluginComponents/VariableEditor.jsx";
@@ -160,28 +162,83 @@ export default function PluginsContent({ player, setPlayerField, roomRef: room }
     setShowCatalog((s) => !s);
   };
 
-  // Opens GitHub to propose the plugin as a pull request: a new file, or an edit of the file if
-  // the catalog already has a plugin with that name. When the code does not fit in the link it is
+  // The plugin waiting for the player's GitHub user, to publish it once they give it.
+  const [askUser, setAskUser] = useState(null);
+  const [userDraft, setUserDraft] = useState("");
+  const [publishing, setPublishing] = useState(false);
+  // The GitHub user the last new plugin was published as, to offer changing it.
+  const [publishedAs, setPublishedAs] = useState(null);
+  const githubUser = player.githubUser ?? "";
+
+  const askGithubUser = (entry, message = null) => {
+    setUserDraft(githubUser);
+    setAskUser(entry);
+    if (message) setError(message);
+  };
+
+  // Opens GitHub to propose the plugin as a pull request. A plugin already in the catalog is an
+  // edit of its file there. A new one is a new file in the player's fork: it needs their GitHub
+  // user, and the fork, which is created first. When the code does not fit in the link it is
   // copied, to paste it there.
-  const onPublish = async (entry) => {
+  const onPublish = async (entry, user = githubUser) => {
+    if (publishing) return;
     setError(null);
+    setPublishedAs(null);
     setInfo(null);
+    setAskUser(null);
+    setPublishing(true);
     try {
       const code = readAddonCode(entry);
       const plugins = catalog.status === "ready" ? catalog.plugins : await fetchCatalog().catch(() => []);
       const inCatalog = plugins.some((p) => p.name === entry.name);
-      const { url, prefilled } = publishUrl(entry.name, code, inCatalog);
+      let fork = null;
+      let guessed = false;
+      if (!inCatalog) {
+        if (!isValidGithubUser(user)) return askGithubUser(entry);
+        try {
+          fork = await findFork(user);
+        } catch (e) {
+          if (e?.code === "noUser") return askGithubUser(entry, t("The GitHub user {user} does not exist.", { user }));
+          if (e?.code !== "rateLimited") throw e;
+          // GitHub did not say: the fork is most likely where GitHub puts it.
+          fork = usualFork(user);
+          guessed = true;
+        }
+        setPublishedAs(user);
+        if (!fork) {
+          openExternal(FORK_URL);
+          setInfo(t("{user} has no fork of the plugin catalog yet. GitHub opened to create it: press \"Create fork\", then press Publish again here.", { user }));
+          return;
+        }
+      }
+      const { url, prefilled } = publishUrl(entry.name, code, inCatalog, fork);
       if (!prefilled) await copyText(code);
       openExternal(url);
       setInfo(
         (prefilled
           ? t("GitHub opened with {file} ready.", { file: `plugins/${entry.name}.js` })
           : t("GitHub opened and the code of {name} was copied: paste it there, replacing everything.", { name: entry.name })) +
-          " " + t("Then use \"Propose changes\" and open the pull request. Remember to raise the version when you update a plugin.")
+          " " + (inCatalog
+            ? t("Then use \"Propose changes\" and open the pull request. Remember to raise the version when you update a plugin.")
+            : t("Then use \"Commit changes\" and, in your fork, \"Contribute\" > \"Open pull request\".")) +
+          (guessed ? " " + t("If GitHub says the page does not exist, create your fork first: {url}", { url: FORK_URL }) : "")
       );
     } catch (e) {
       setError(t("Could not publish {name}: {error}", { name: entry.name, error: e?.message ?? String(e) }));
+    } finally {
+      setPublishing(false);
     }
+  };
+
+  const onGithubUser = (e) => {
+    e.preventDefault();
+    const user = userDraft.trim().replace(/^@/, "");
+    if (!isValidGithubUser(user)) {
+      setError(t("That is not a valid GitHub user."));
+      return;
+    }
+    setPlayerField("githubUser", user);
+    onPublish(askUser, user);
   };
 
   useEffect(() => subscribeAddons(setRegistry), []);
@@ -310,6 +367,32 @@ export default function PluginsContent({ player, setPlayerField, roomRef: room }
       </div>
       {error && <div className="addon-error">{error}</div>}
       {info && <div className="addon-meta">{info}</div>}
+      {askUser && (
+        <form className="plugins-github-user" onSubmit={onGithubUser}>
+          <span className="addon-meta">
+            {t("To publish {name}, write your GitHub user: the plugin is proposed from your fork of the catalog.", { name: askUser.name })}
+          </span>
+          <input value={userDraft} onChange={(e) => setUserDraft(e.target.value)} placeholder={t("GitHub user")} autoFocus spellCheck={false} />
+          <button type="submit">{t("Continue")}</button>
+          <button type="button" onClick={() => setAskUser(null)}>{t("Cancel")}</button>
+        </form>
+      )}
+      {publishedAs && !askUser && (
+        <div className="addon-meta">
+          {t("GitHub user: {user}", { user: publishedAs })}{" "}
+          <button
+            type="button"
+            className="addon-remove"
+            onClick={() => {
+              setPlayerField("githubUser", "");
+              setPublishedAs(null);
+              setInfo(null);
+            }}
+          >
+            {t("Change")}
+          </button>
+        </div>
+      )}
       {showCatalog && (
         <>
           <h3>{t("Plugin catalog")}</h3>

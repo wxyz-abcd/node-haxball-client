@@ -83,14 +83,66 @@ export function catalogStatus(entry, installed) {
   return { status: "installed", local };
 }
 
-// The GitHub page to propose a plugin as a pull request. A plugin already in the catalog is
-// proposed as an edit of its file; a new one as a new file. GitHub creates the player's fork and
-// offers to open the pull request. `prefilled` tells whether the code went in the URL; when it is
-// false the caller copies the code to the clipboard for the player to paste.
-export function publishUrl(name, code, inCatalog) {
+// The page where the player creates their fork of the catalog.
+export const FORK_URL = `${REPO_URL}/fork`;
+
+// A GitHub user name: letters, digits and single hyphens, not at either end, up to 39 characters.
+export function isValidGithubUser(user) {
+  return typeof user === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(user);
+}
+
+// Where the player's fork usually is: the catalog's name under their user.
+export function usualFork(user) {
+  return { repo: `${user}/${CATALOG_REPO.split("/")[1]}`, branch: "main" };
+}
+
+// The player's fork of the catalog, as { repo: "owner/name", branch }, or null when they have none.
+// Throws { code: "noUser" } when the GitHub user does not exist, and { code: "rateLimited" } when
+// GitHub refuses to answer: its public API, used without a token, allows 60 requests an hour per IP.
+export async function findFork(user, fetchFn = fetch) {
+  const api = async (path) => {
+    const res = await fetchFn(`https://api.github.com/${path}`, { headers: { Accept: "application/vnd.github+json" } });
+    if (res.status === 403 || res.status === 429) {
+      throw Object.assign(new Error(`GitHub: HTTP ${res.status}`), { code: "rateLimited" });
+    }
+    return res;
+  };
+  const isOurs = (r) => r?.fork && r.owner?.login?.toLowerCase() === user.toLowerCase() &&
+    (r.parent?.full_name === CATALOG_REPO || r.source?.full_name === CATALOG_REPO);
+  const toFork = (r) => ({ repo: r.full_name, branch: r.default_branch || "main" });
+
+  // Usually the fork keeps the catalog's name.
+  const res = await api(`repos/${encodeURIComponent(user)}/${CATALOG_REPO.split("/")[1]}`);
+  if (res.ok) {
+    const r = await res.json();
+    if (isOurs(r)) return toFork(r);
+  } else if (res.status !== 404) {
+    throw new Error(`GitHub: HTTP ${res.status}`);
+  }
+
+  // Otherwise (the player already had a repository with that name, or renamed it), the forks list.
+  const forks = await api(`repos/${CATALOG_REPO}/forks?per_page=100&sort=newest`);
+  if (!forks.ok) throw new Error(`GitHub: HTTP ${forks.status}`);
+  const fork = (await forks.json()).find((r) => r.owner?.login?.toLowerCase() === user.toLowerCase());
+  if (fork) return toFork(fork);
+
+  const who = await api(`users/${encodeURIComponent(user)}`);
+  if (who.status === 404) throw Object.assign(new Error(`GitHub user ${user} not found`), { code: "noUser" });
+  return null;
+}
+
+// The GitHub page to propose a plugin as a pull request. `prefilled` tells whether the code went in
+// the URL; when it is false the caller copies the code to the clipboard for the player to paste.
+// - A plugin already in the catalog is proposed as an edit of its file in the catalog: GitHub forks
+//   the catalog by itself on that page.
+// - A new plugin is created in the player's fork (`fork`, from findFork), since the catalog's own
+//   "new file" page asks to fork first and loses the file. GitHub then offers to open the pull
+//   request ("Contribute").
+export function publishUrl(name, code, inCatalog, fork) {
   const file = `plugins/${name}.js`;
   if (inCatalog) return { url: `${REPO_URL}/edit/main/${file}`, prefilled: false };
-  const base = `${REPO_URL}/new/main?filename=${encodeURIComponent(file)}`;
+  if (!fork) throw new Error("A new plugin needs the player's fork");
+  const base = `https://github.com/${fork.repo}/new/${fork.branch.split("/").map(encodeURIComponent).join("/")}?filename=${encodeURIComponent(file)}`;
   const withCode = `${base}&value=${encodeURIComponent(code)}`;
   return withCode.length <= MAX_PREFILL_URL ? { url: withCode, prefilled: true } : { url: base, prefilled: false };
 }
