@@ -12,7 +12,7 @@
 
 import { normalizeKeys } from "./keyNames.js";
 
-export const CLIENT_API_VERSION = 3;
+export const CLIENT_API_VERSION = 4;
 
 export const EVENTS = [
   "roomListLoaded", "beforeJoin", "joinFailed", "roomJoined", "roomLeft", "languageChanged",
@@ -58,6 +58,13 @@ let routeScreen = "nickname";
 // Pictures plugins give to players of the current room (app.setPlayerAvatar): playerId -> entry.
 // { url, plugin, objectUrl }: objectUrl is set when the plugin gave bytes and must be revoked.
 const playerAvatars = new Map();
+// Colors plugins give to discs of the current room, drawn only here (app.setDiscColor):
+// discId -> { color, plugin }.
+const discColors = new Map();
+// Textures plugins give to discs of the current room (app.setDiscTexture): discId -> entry.
+// { plugin, source, objectUrl }: source is what the renderer reads, { url } or { paint, size }.
+const discTextures = new Map();
+const PAINT_SIZE = { min: 16, max: 512, default: 128 };
 let screen = "nickname";
 
 // Measured while in a room (app.stats); null when not known yet.
@@ -76,7 +83,11 @@ function updateScreen() {
 // The room the player is in (set by the game screen), or null. `canvas` is the game's canvas.
 export function setCurrentRoom(room, canvas = null) {
   // Player ids belong to a room: the pictures given in the previous one do not apply anymore.
-  if ((room ?? null) !== currentRoom) clearPlayerAvatars();
+  if ((room ?? null) !== currentRoom) {
+    clearPlayerAvatars();
+    discColors.clear();
+    clearDiscTextures();
+  }
   currentRoom = room ?? null;
   gameCanvas = currentRoom ? canvas : null;
   if (!currentRoom) {
@@ -153,6 +164,30 @@ export function playerLeftRoom(playerId) {
 // The picture a plugin gave to a player of the current room (a URL the renderer loads), or null.
 export function getPlayerAvatarUrl(playerId) {
   return playerAvatars.get(playerId)?.url ?? null;
+}
+
+// ── Disc colors given by plugins ───────────────────────────────────────────────
+
+function clearDiscColors(plugin) {
+  for (const [id, entry] of [...discColors]) if (entry.plugin === plugin) discColors.delete(id);
+}
+
+function clearDiscTextures(plugin = null) {
+  for (const [id, entry] of [...discTextures]) {
+    if (plugin !== null && entry.plugin !== plugin) continue;
+    discTextures.delete(id);
+    releaseAvatar(entry);
+  }
+}
+
+// What a plugin gave to a disc of the current room to draw: { url }, { paint, size } or null.
+export function getDiscTexture(discId) {
+  return discTextures.get(discId)?.source ?? null;
+}
+
+// The color a plugin gave to a disc of the current room (an integer, -1 for none), or null.
+export function getDiscColor(discId) {
+  return discColors.get(discId)?.color ?? null;
 }
 
 export function isHudHidden() {
@@ -485,6 +520,66 @@ function createApp(name, getVariables) {
       releaseAvatar(old);
     },
 
+    // Draws a disc that is not a player (0 is the ball) with `color` on this screen only: the room
+    // and the other players do not change. color: an integer such as 0xff8800, -1 for no fill, or
+    // null to draw its own color again. It is removed when you leave the room or the plugin stops.
+    setDiscColor(discId, color) {
+      const id = Number(discId);
+      if (!Number.isInteger(id) || id < 0) throw new Error("setDiscColor: discId must be a disc index (0 is the ball)");
+      const old = discColors.get(id);
+      if (old && old.plugin !== name) throw new Error(`setDiscColor: disc ${id} already has a color from ${old.plugin}`);
+      if (color == null) {
+        discColors.delete(id);
+        return;
+      }
+      const value = Number(color);
+      if (!Number.isInteger(value) || value < -1 || value > 0xffffff) throw new Error("setDiscColor: color must be an integer from 0 to 0xffffff, -1 or null");
+      discColors.set(id, { color: value, plugin: name });
+    },
+
+    // Fills a disc that is not a player (0 is the ball) with a texture, on this screen only.
+    // source: a picture or GIF (a URL, a Blob or bytes, cropped to the disc as avatars are), or a
+    // function paint(ctx, frame) that draws the texture on a square canvas on every frame the disc
+    // is drawn; frame is { size, dt, time, paused, disc: { x, y, radius, vx, vy } }.
+    // { size } is the side of that canvas in pixels (16-512, 128 by default). null removes it.
+    // It is removed when you leave the room or the plugin stops; a paint that throws is removed.
+    setDiscTexture(discId, source, { size = PAINT_SIZE.default } = {}) {
+      const id = Number(discId);
+      if (!Number.isInteger(id) || id < 0) throw new Error("setDiscTexture: discId must be a disc index (0 is the ball)");
+      const old = discTextures.get(id);
+      if (old && old.plugin !== name) throw new Error(`setDiscTexture: disc ${id} already has a texture from ${old.plugin}`);
+      if (source == null) {
+        discTextures.delete(id);
+        releaseAvatar(old);
+        return;
+      }
+      let entry;
+      if (typeof source === "function") {
+        const side = Math.round(Number(size));
+        if (!(side >= PAINT_SIZE.min && side <= PAINT_SIZE.max)) throw new Error(`setDiscTexture: size must be from ${PAINT_SIZE.min} to ${PAINT_SIZE.max}`);
+        entry = { plugin: name, objectUrl: null, source: null };
+        const paint = (ctx, frame) => {
+          try {
+            source(ctx, frame);
+          } catch (error) {
+            report(name, `disc ${id} texture failed, removing it`, error);
+            if (discTextures.get(id) === entry) discTextures.delete(id);
+          }
+        };
+        entry.source = { paint, size: side };
+      } else if (typeof source === "string") {
+        if (!/^(https?:|data:image\/|blob:)/i.test(source)) throw new Error("setDiscTexture: the URL must be https:, http:, data:image/ or blob:");
+        entry = { plugin: name, objectUrl: null, source: { url: source } };
+      } else if (source instanceof Blob || source instanceof Uint8Array || source instanceof ArrayBuffer) {
+        const objectUrl = URL.createObjectURL(source instanceof Blob ? source : new Blob([source]));
+        entry = { plugin: name, objectUrl, source: { url: objectUrl } };
+      } else {
+        throw new Error("setDiscTexture: source must be a URL, a Blob, bytes, a paint function or null");
+      }
+      discTextures.set(id, entry);
+      releaseAvatar(old);
+    },
+
     // draw({ ctx, width, height, room, state, toScreen }) runs on every rendered game frame, on a
     // transparent canvas over the field. toScreen(x, y) turns map coordinates into canvas pixels.
     addOverlay(draw) {
@@ -498,6 +593,8 @@ function createApp(name, getVariables) {
   const dispose = () => {
     [...cleanups].forEach((remove) => remove());
     clearPlayerAvatars(name);
+    clearDiscColors(name);
+    clearDiscTextures(name);
   };
   return { app, dispose };
 }

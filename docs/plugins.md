@@ -103,7 +103,7 @@ this.defineVariable({ name: "hotkey", description: "Keys that do it.", type: Var
 // later: if (this.hotkey.includes(event.code)) ...
 ```
 
-## The client API (`app`), version 3
+## The client API (`app`), version 4
 
 This is the stable API: new versions add to it but do not change what is here. `app.version` tells
 which version the client has. Everything registered through `app` is removed automatically when the
@@ -141,6 +141,8 @@ room part, as `onTeamGoal`, `onGameStart`, `onStadiumChange`... See
 | `app.addHotkey(keys, run, { block, repeat })` | Calls `run(event)` when one of `keys` is pressed, except while typing (chat, text fields) or with Ctrl/Alt/Meta held. `keys` is the name of one of the plugin's variables (`Keys` or `String`, read on every press), a `KeyboardEvent.code` such as `"F8"`, or an array of codes. `block: true` keeps those keys from the game; `repeat: true` also runs while the key is held. Returns a function that removes it. *(v2)* |
 | `app.blockKey(keys)` | Keeps `keys` (as in `addHotkey`) from reaching the game, except while typing. E.g. `app.blockKey("KeyP")` so P does not pause. Returns a function that removes it. *(v2)* |
 | `app.hideHud()` | Hides the client's FPS, input lag and network HUD (the player's settings are not changed), e.g. to draw your own with `app.stats`. Returns a function that shows it again. *(v2)* |
+| `app.setDiscColor(discId, color)` | Draws a disc that is not a player (`0` is the ball) with `color` on your screen only: the room and the other players do not see it. `color` is an integer such as `0xff8800` (what a `Color` variable holds), `-1` for no fill, or `null` to draw the disc's own color again. A disc keeps the color of the first plugin that gave one. It is removed when you leave the room and when the plugin stops. *(v4)* |
+| `app.setDiscTexture(discId, source, { size })` | Fills a disc that is not a player (`0` is the ball) with a texture on your screen only; it is drawn instead of the disc's color. `source` is a picture or GIF (a URL: `https:`, `http:`, `data:image/`, `blob:`; a `Blob` or bytes), cropped to the disc as avatars are, or a function `paint(ctx, frame)` that draws the texture on a square canvas on every frame the disc is drawn (see [Painted textures](#painted-textures)). `size` is the side of that canvas in pixels (16–512, 128 by default). `null` removes it. A disc keeps the texture of the first plugin that gave one. It is removed when you leave the room and when the plugin stops; a `paint` that throws is removed. *(v4)* |
 | `app.addButton({ place, label, title, onClick })` | Adds a button to the room list (`place: "roomList"`) or next to the in-game menu (`place: "game"`). Returns a function that removes it. |
 | `app.addChatCommand(name, run, { description })` | Adds `/name` to the chat of every room. `run(args, { room })` gets the words after the command. Returns a function that removes it. The client's own commands (`/avatar`, `/extrapolation`...) cannot be replaced. |
 | `app.addOverlay(draw)` | Calls `draw(frame)` after every rendered game frame, to draw on a transparent canvas over the field. Returns a function that removes it. |
@@ -171,6 +173,34 @@ app.addOverlay(({ ctx, state, toScreen }) => {
 });
 ```
 
+### Painted textures
+
+`paint(ctx, { size, dt, time, paused, disc })`:
+
+- `ctx`: the 2D context of a `size` × `size` canvas, already cleared. The canvas is stretched over
+  the disc, so its inscribed circle is what shows.
+- `dt`: ms since the last time it was painted (`0` the first time). `time`: the frame's time, in ms.
+- `paused`: whether the game is paused.
+- `disc`: `{ x, y, radius, vx, vy }`, where the disc is drawn this frame (map units, with
+  extrapolation) and its speed (map units per game tick).
+
+It runs on every rendered frame while the disc is on the field: keep it fast (precompute what does not
+change). The `ball3D` plugin of the catalog uses it to draw a ball that rolls as it moves.
+
+```js
+// A ball that spins faster the faster it goes.
+let angle = 0;
+app.setDiscTexture(0, (ctx, { size, dt, disc }) => {
+  angle += Math.hypot(disc.vx, disc.vy) * dt * 0.01;
+  ctx.translate(size / 2, size / 2);
+  ctx.rotate(angle);
+  ctx.fillStyle = "white";
+  ctx.fillRect(-size / 2, -size / 2, size, size);
+  ctx.fillStyle = "black";
+  ctx.fillRect(-size / 2, -size / 8, size, size / 4);
+});
+```
+
 ### Values
 
 | Property | Value |
@@ -182,7 +212,7 @@ app.addOverlay(({ ctx, state, toScreen }) => {
 | `app.stats` | `{ fps, inputLag, ping, maxPing }` of the current room, as the HUD shows them (ms; `null` until measured, and outside rooms). *(v2)* |
 | `app.gameCanvas` | The canvas the game is drawn on while in a room, or `null`. For plugins that place their own canvas over it: use `app.addOverlay` when a 2D canvas is enough. *(v2)* |
 | `app.name` | The plugin's name. |
-| `app.version` | The version of this API (`3`). Things marked *(v2)* or *(v3)* need that version or a newer one. |
+| `app.version` | The version of this API (`4`). Things marked *(v2)*, *(v3)* or *(v4)* need that version or a newer one. |
 
 ### Example: a hotkey and a toast
 
