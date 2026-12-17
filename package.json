@@ -2,7 +2,7 @@
   "name": "node-haxball-client",
   "main": "main.js",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "manifestUrl": "https://github.com/wxyz-abcd/node-haxball-client/releases/download/latest/manifest.json",
   "packages": {
     "win": {
