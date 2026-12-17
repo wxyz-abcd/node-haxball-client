@@ -4,7 +4,7 @@ import {
   emit, getButtonsSnapshot, getChatCommands, hasOverlays, drawOverlays, isRunning, runChatCommand,
   setHost, startClientPlugin, stopClientPlugin, syncClientPlugins,
   handleKeyEvent, getToastsSnapshot, isHudHidden, setCurrentRoom, setRoute, frameRendered, pingChanged,
-  getPlayerAvatarUrl, playerLeftRoom,
+  getPlayerAvatarUrl, playerLeftRoom, getDiscColor, getDiscTexture,
 } from '../src/features/plugins/clientPlugins.js';
 
 // A keyboard event as handleKeyEvent sees it.
@@ -286,6 +286,83 @@ test('setPlayerAvatar: pictures for players of the current room, gone with the p
   app.setPlayerAvatar(7, 'https://example.com/d.gif');
   stopClientPlugin('Av');
   assert.equal(getPlayerAvatarUrl(7), null);
+  setCurrentRoom(null);
+});
+
+test('setDiscColor: colors for discs of the current room, gone with the room or the plugin', () => {
+  let app;
+  setCurrentRoom({ name: 'room' });
+  startClientPlugin('Ball', (a) => { app = a; });
+  assert.equal(getDiscColor(0), null);
+  app.setDiscColor(0, 0xff8800);
+  assert.equal(getDiscColor(0), 0xff8800);
+  app.setDiscColor(0, -1);
+  assert.equal(getDiscColor(0), -1);
+  assert.throws(() => app.setDiscColor(0, 0x1000000), /color must be/);
+  assert.throws(() => app.setDiscColor(0, '#fff'), /color must be/);
+  assert.throws(() => app.setDiscColor(-1, 0), /disc index/);
+
+  startClientPlugin('Other', (a) => {
+    assert.throws(() => a.setDiscColor(0, 0), /already has a color from Ball/);
+  });
+  stopClientPlugin('Other');
+
+  app.setDiscColor(0, null);
+  assert.equal(getDiscColor(0), null);
+
+  app.setDiscColor(0, 0x00ff00);
+  setCurrentRoom({ name: 'another room' });
+  assert.equal(getDiscColor(0), null);
+
+  app.setDiscColor(0, 0x00ff00);
+  stopClientPlugin('Ball');
+  assert.equal(getDiscColor(0), null);
+  setCurrentRoom(null);
+});
+
+test('setDiscTexture: pictures or painted textures for discs of the current room', () => {
+  let app;
+  setCurrentRoom({ name: 'room' });
+  startClientPlugin('Tex', (a) => { app = a; });
+  app.setDiscTexture(0, 'https://example.com/ball.png');
+  assert.deepEqual(getDiscTexture(0), { url: 'https://example.com/ball.png' });
+  app.setDiscTexture(1, new Uint8Array([1, 2, 3]));
+  assert.match(getDiscTexture(1).url, /^blob:/);
+  assert.throws(() => app.setDiscTexture(0, 'file:///C:/ball.png'), /URL must be/);
+  assert.throws(() => app.setDiscTexture(0, 42), /source must be/);
+  assert.throws(() => app.setDiscTexture(0, () => {}, { size: 4096 }), /size must be/);
+
+  // A paint function gets the canvas of every frame; one that throws is removed.
+  const frames = [];
+  app.setDiscTexture(0, (ctx, frame) => frames.push(frame.size), { size: 64 });
+  const painted = getDiscTexture(0);
+  assert.equal(painted.size, 64);
+  painted.paint({}, { size: 64 });
+  assert.deepEqual(frames, [64]);
+  app.setDiscTexture(0, () => { throw new Error('boom'); });
+  const errors = [];
+  const consoleError = console.error;
+  console.error = (...args) => errors.push(args);
+  getDiscTexture(0).paint({}, { size: 128 });
+  console.error = consoleError;
+  assert.equal(getDiscTexture(0), null);
+  assert.equal(errors.length, 1);
+
+  startClientPlugin('Other', (a) => {
+    assert.throws(() => a.setDiscTexture(1, 'https://example.com/x.png'), /already has a texture from Tex/);
+  });
+  stopClientPlugin('Other');
+
+  app.setDiscTexture(1, null);
+  assert.equal(getDiscTexture(1), null);
+
+  app.setDiscTexture(0, 'https://example.com/ball.png');
+  setCurrentRoom({ name: 'another room' });
+  assert.equal(getDiscTexture(0), null);
+
+  app.setDiscTexture(0, 'https://example.com/ball.png');
+  stopClientPlugin('Tex');
+  assert.equal(getDiscTexture(0), null);
   setCurrentRoom(null);
 });
 

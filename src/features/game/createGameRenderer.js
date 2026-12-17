@@ -5,7 +5,7 @@ import concrete2 from '../../assets/images/concrete2.png';
 import typing from '../../assets/images/typing.png';
 import { loadImage } from "../../utils/loadImage.js";
 import { resolveAvatarUrl } from "../avatar/avatarStore.js";
-import { getPlayerAvatarUrl } from "../plugins/clientPlugins.js";
+import { getDiscColor, getDiscTexture, getPlayerAvatarUrl } from "../plugins/clientPlugins.js";
 
 // Player renderer settings copied onto every new renderer (rooms and replays).
 const RENDERER_OPTIONS = ["webGPU", "discLineWidth", "generalLineWidth", "resolutionScale", "showTeamColors", "showAvatars", "showChatIndicators", "showFPS", "showInputLag", "showNetGraph", "targetFPS", "displayMode", "resolution", "playerAvatarTexturePath"];
@@ -28,6 +28,9 @@ export async function createGameRenderer(API, canvas, settings, { isCancelled, .
   if (isCancelled?.()) return null;
   // Pictures that client plugins give to other players (app.setPlayerAvatar).
   rendererObj.playerAvatarProvider = getPlayerAvatarUrl;
+  // Colors that client plugins give to discs on this screen only (app.setDiscColor).
+  rendererObj.discColorProvider = getDiscColor;
+  rendererObj.discTextureProvider = getDiscTexture;
   rendererObj.setZoom(canvas.width / 2, canvas.height / 2, settings.zoomCoeff);
   return rendererObj;
 }

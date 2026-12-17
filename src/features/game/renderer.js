@@ -397,6 +397,81 @@ export default function(API, params){
     }
   }
 
+  // ── Disc textures given by plugins ─────────────────────────────────────────────
+  // discTextureProvider(discId) -> null, { url } (a picture or GIF, loaded as avatars are) or
+  // { paint(ctx, frame), size } (a canvas the plugin paints on every frame the disc is drawn).
+  const PAINTED_UNUSED_MS = 1000;
+  var paintedEntries = new Map(); // source -> { canvas, ctx, texture, usedAt, lastTime }
+
+  function getPaintedEntry(source){
+    let entry = paintedEntries.get(source);
+    if (!entry){
+      if (!PIXI) return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = source.size;
+      const texture = PIXI.Texture.from(canvas);
+      texture.source.scaleMode = "linear";
+      texture.source.addressMode = "clamp-to-edge";
+      entry = { canvas, ctx: canvas.getContext("2d"), texture, usedAt: 0, lastTime: null };
+      paintedEntries.set(source, entry);
+    }
+    return entry;
+  }
+
+  // Lets the plugin paint the texture of this frame (once per frame, even if discs share it).
+  function paintEntry(entry, source, disc, now){
+    if (entry.usedAt === now) return;
+    const dt = entry.lastTime == null ? 0 : now - entry.lastTime;
+    entry.lastTime = now;
+    entry.usedAt = now;
+    const { ctx, canvas } = entry;
+    const size = canvas.width;
+    ctx.save();
+    ctx.clearRect(0, 0, size, size);
+    try {
+      source.paint(ctx, {
+        size, dt, time: now, paused: gamePaused,
+        disc: { x: disc.pos.x, y: disc.pos.y, radius: disc.radius, vx: disc.speed?.x ?? 0, vy: disc.speed?.y ?? 0 },
+      });
+    } catch (_) {}
+    ctx.restore();
+    entry.texture.source.update();
+  }
+
+  function disposePaintedEntry(source){
+    const entry = paintedEntries.get(source);
+    paintedEntries.delete(source);
+    if (entry?.texture && !entry.texture.destroyed) entry.texture.destroy(true);
+  }
+
+  function updatePaintedEntries(now){
+    for (const [source, entry] of paintedEntries)
+      if (now - entry.usedAt > PAINTED_UNUSED_MS) disposePaintedEntry(source);
+  }
+
+  // The texture a plugin gave to a disc that is not a player, ready to draw, or null.
+  function discTextureFor(id, disc, now){
+    let source;
+    try {
+      source = thisRenderer.discTextureProvider?.(id);
+    } catch (_) {
+      return null;
+    }
+    if (!source) return null;
+    if (typeof source.paint === "function"){
+      const entry = getPaintedEntry(source);
+      if (!entry) return null;
+      paintEntry(entry, source, disc, now);
+      return entry.texture;
+    }
+    if (source.url){
+      const entry = getAvatarEntry(source.url);
+      entry.usedAt = now;
+      return entry.status === "ready" ? entry.texture : null; // its color until it loads
+    }
+    return null;
+  }
+
   // language-related stuff
 
   const LanguageData = {
@@ -447,12 +522,26 @@ export default function(API, params){
     });
   };
 
-  function redrawDisc({gr, disc}){
+  // The color a disc that is not a player is drawn with: the one a client plugin gave it
+  // (discColorProvider(discId) -> color or null, only on this screen), or its own.
+  function discColorFor(id, disc){
+    try {
+      const color = thisRenderer.discColorProvider?.(id);
+      if (color != null)
+        return color;
+    } catch (_) {}
+    return disc.color;
+  }
+
+  // texture: one a plugin gave the disc (shared, never destroyed here), drawn instead of its color.
+  function redrawDisc({gr, disc, color = disc.color, texture = null}){
     gr.clear();
     gr.circle(0, 0, disc.radius);
-    const transparent = (disc.color|0)==-1;
-    if (!transparent){
-      gr.setFillStyle(Utils.numberToColor(disc.color));
+    const transparent = (color|0)==-1;
+    if (texture)
+      gr.fill({ texture, matrix: new PIXI.Matrix() });
+    else if (!transparent){
+      gr.setFillStyle(Utils.numberToColor(color));
       gr.fill();
     }
     gr.stroke();
@@ -1137,6 +1226,7 @@ export default function(API, params){
         color: Utils.numberToColor(color)
       });
       gr.addChild(gr2);
+      gr.arrowColor = color;
       stage2.addChild(gr);
       if (vals){
         gr.x = vals.x;
@@ -1152,7 +1242,7 @@ export default function(API, params){
       var ballDisc = physicsState.discs[0];
       var viewWidth = 0;
       var viewHeight = 0;
-      initLocationIndicator("ball", ballDisc.pos, ballDisc.color, viewWidth, viewHeight);
+      initLocationIndicator("ball", ballDisc.pos, discColorFor(0, ballDisc), viewWidth, viewHeight);
       players.forEach((player)=>(player.disc && initLocationIndicator(player.id, player.disc.pos, player.team.color, viewWidth, viewHeight)));
     }
     function initChatIndicators(){
@@ -1274,7 +1364,25 @@ export default function(API, params){
       gr.visible = false;
   }
 
+  // The ball's arrow follows a color a plugin gives the ball after the arrow was made.
+  function recolorBallIndicator(ballDisc){
+    const gr = locationIndicatorInfo?.ball, arrow = gr?.children[1];
+    if (!ballDisc || !arrow)
+      return;
+    const color = discColorFor(0, ballDisc);
+    if (gr.arrowColor === color)
+      return;
+    gr.arrowColor = color;
+    arrow.clear();
+    arrow.moveTo(15, 0);
+    arrow.lineTo(0, 7);
+    arrow.lineTo(0, -7);
+    arrow.closePath();
+    arrow.fill({ color: Utils.numberToColor(color) });
+  }
+
   function updateLocationIndicators(roomState, geo){
+    recolorBallIndicator(roomState.gameState.physicsState.discs[0]);
     updateLocationIndicator("ball", roomState.gameState.physicsState.discs[0], geo);
     const players = roomState.players;
     for (let i = 0; i < players.length; i++)
@@ -1375,9 +1483,10 @@ export default function(API, params){
   }
 
   // Mutate the cache in place instead of allocating a new object per disc per frame.
-  function setDiscCache(discInfo, disc){
-    const cache = discInfo.cache || (discInfo.cache = { color: 0, radius: 0 });
-    cache.color = disc.color;
+  function setDiscCache(discInfo, disc, color = disc.color, texture = null){
+    const cache = discInfo.cache || (discInfo.cache = { color: 0, radius: 0, texture: null });
+    cache.color = color;
+    cache.texture = texture;
     cache.radius = disc.radius;
   }
 
@@ -1457,10 +1566,13 @@ export default function(API, params){
       gr.y = pos.y;
 
       if (disc.playerId==null){
-        if (!discInfo.cache || discInfo.cache.color !== disc.color || discInfo.cache.radius !== disc.radius){
-          redrawDisc({gr, disc});
+        const color = discColorFor(id, disc);
+        const texture = discTextureFor(id, disc, frameNow);
+        const cache = discInfo.cache;
+        if (!cache || cache.color !== color || cache.radius !== disc.radius || cache.texture !== texture){
+          redrawDisc({gr, disc, color, texture});
         }
-        setDiscCache(discInfo, disc);
+        setDiscCache(discInfo, disc, color, texture);
         return;
       }
 
@@ -1561,6 +1673,7 @@ export default function(API, params){
       _destroyDiscInfo(customDiscInfo.pop());
 
     updateAvatarEntries(frameNow);
+    updatePaintedEntries(frameNow);
 
     joints.forEach((joint, id)=>{
       const jointInfo = customJointInfo[id];
@@ -1891,6 +2004,7 @@ export default function(API, params){
 
   this.finalize = function(){
     disposeAllAvatarEntries(); // before the stages: their textures are shared by the discs
+    [...paintedEntries.keys()].forEach(disposePaintedEntry);
     if (thisRenderer.room && thisRenderer.room.onPingChange === handleNetPingChange) thisRenderer.room.onPingChange = null;
     netGraphGfx = null;
     netPingText = null;
